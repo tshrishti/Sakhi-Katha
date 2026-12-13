@@ -24,7 +24,13 @@ Buyer and officer views do not receive photo or screening data. Officer ledger u
 
 ## How the existing checklist works
 
-The checklist is built from the order product, size, colour, free-text specifications and packaging, then merged with generic stitching, finish, stain and colour checks. Leaders can edit it with the existing checklist API and dashboard control. It is kept in the order JSON and now also recorded in `quality_specs`.
+`backend/quality/spec.py` drafts a checklist from the structured order's product, size, colour, specifications and packaging, then merges generic stitching, finish, stain and colour checks. The buyer form's `specifications` field is included (as well as the older `specs` key). Leaders can edit it with the existing checklist API and dashboard control. It is kept in the order JSON and recorded in `quality_specs`; saving edits marks the spec leader-approved and increments its version.
+
+The buyer order form accepts an optional reference photo. It is re-encoded by the existing intake, stored outside public static files, and linked from the order's `quality_specs`. Only the order's group leader can fetch it through the authenticated reference-photo route; buyer views and officer views do not receive it.
+
+In the leader's Quality tab, each checklist item can be confirmed as OK or marked as a defect before Pass/Rework. Every decision persists one `quality_labels` row per checklist item, including the AI status/confidence where available. An overall decision remains human-owned and is recorded separately. Leaders can also ask for a new sample photo; this marks that attempt as a retake and notifies the member without deciding the piece or changing pay.
+
+The tab's v1 insights report first-pass rate, AI/leader agreement, retake rate and the most common leader-marked checklist items. Percentages are suppressed until the corresponding metric has at least 20 samples, and every displayed metric reports its sample size.
 
 ## What the AI is asked today
 
@@ -40,14 +46,16 @@ The Phase 1 pipeline additionally:
 - records additive quality tables for images, specs, samples, labels and model versions;
 - sends an immediate WhatsApp photo acknowledgement and processes downloaded photos in a FastAPI background task.
 
+Phase 2 adds the order-driven SPEC checklist, private buyer reference-photo storage and review display, item-level leader labels, leader-requested retakes, and suppressed-until-20 v1 metrics.
+
 ## Missing compared with the full quality specification
 
 - Measuring-card ArUco measurement, CIELAB colour comparison and silhouette/shape agents.
-- Buyer reference photos and leader-editable item-level visual review.
+- Reference-photo comparison (the image is displayed next to the sample, but no visual comparison agent exists yet).
 - Consistency repeats/crops, zoom loop and full defect-agent schema validation.
 - A production S3-compatible storage implementation and database-byte fallback.
 - Retention deletion, delete-my-photos requests and group learning consent management.
-- A complete learning calibration and approved threshold pipeline.
+- A complete learning calibration and approved threshold pipeline; v1 metrics are descriptive only.
 - Quality certificates and supplier quality profiles.
 - The full evaluation harness and real-photo metrics.
 
