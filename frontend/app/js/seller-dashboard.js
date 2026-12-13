@@ -133,6 +133,7 @@ function renderMemberTasks() {
   const filtered = memberData.tasks.filter(task => taskMatchesFilter(task, taskFilter));
   document.getElementById('member-panel').innerHTML = `<section class="card">
     <div class="dashboard-heading"><div><h2>My tasks</h2><p class="muted">Only your tasks and your own pay are shown here.</p></div></div>
+    <p><b>My quality trend:</b> ${memberData.quality_trend?.sample_size >= 20 ? `${esc(memberData.quality_trend.first_pass_rate)}% first-pass (n=${memberData.quality_trend.sample_size})` : 'not enough data yet'}</p>
     <div class="member-filters" role="group" aria-label="Filter tasks">${options.map(([key, label]) => `<button class="secondary" aria-pressed="${taskFilter === key}" onclick="taskFilter='${key}';renderMemberTasks()">${label}</button>`).join('')}</div>
     <div class="order-list">${filtered.length ? filtered.map(task => `<article class="card" data-order-id="${task.order_id}">
       <div class="dashboard-heading"><div><h3>Order #${task.order_id} · ${esc(task.product)} × ${task.quantity}</h3>
@@ -144,6 +145,7 @@ function renderMemberTasks() {
       ${task.quality?.status === 'retake' ? `<p class="warn">Please send a new sample photo${task.quality.reason ? `: ${esc(task.quality.reason)}` : '.'}</p>` : ''}
       ${task.quality?.status !== 'retake' && task.quality?.reason ? `<p class="warn">Leader's reason: ${esc(task.quality.reason)} · ${task.quality.rework || 0} piece(s) need rework</p>` : ''}
       ${task.quality?.note ? `<p>Leader's note: ${esc(task.quality.note)}</p>` : ''}
+      ${task.quality?.coaching_tip ? `<p><b>Coaching tip:</b> ${esc(task.quality.coaching_tip)}</p>` : ''}
       <div class="row">      ${['planned','in_production'].includes(task.status) && !task.accepted ? `<button onclick="memberAction(${task.order_id},'accept')">✓ Accept</button>` : ''}
         ${task.status === 'planned' && task.accepted ? '<span class="muted">You accepted this task.</span>' : ''}
       ${task.status === 'in_production' ? `<button data-member-report data-order="${task.order_id}" data-remaining="${task.units-task.done}" data-stage="${esc(task.stage)}">＋ Report pieces</button><button class="secondary" onclick="memberSample(${task.order_id})">📷 Send sample photo</button>` : ''}

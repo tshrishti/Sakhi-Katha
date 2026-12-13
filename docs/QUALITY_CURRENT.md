@@ -60,3 +60,12 @@ Phase 2 adds the order-driven SPEC checklist, private buyer reference-photo stor
 - The full evaluation harness and real-photo metrics.
 
 These are intentionally left for later phases. Phase 1 uses only local checks and a fail-soft Groq defect check.
+
+## Phase 4 learning and business records
+
+- `backend/quality/learning.py` computes dependency-light label metrics, monotonic per-item calibration, threshold proposals, active-learning queue scores and shadow/A-B metadata.
+- Threshold proposals remain inactive until the leader approves them; approval creates a versioned `quality_models` row and supersedes the previous active row.
+- Shadow candidates are stored separately and marked as not affecting users.
+- Leader APIs expose learning status, threshold approval, supplier profile and rework-avoided estimates. The dashboard shows sample sizes and suppresses percentages until enough recorded decisions exist.
+- Quality certificates are generated only from recorded order/sample data as a group-recorded quality check; PDF and QR web endpoints carry caveats and never claim authority certification.
+- Member dashboards show only their own coaching tip and private trend. Officer summaries contain only aggregates and `<3` small-group suppression.
