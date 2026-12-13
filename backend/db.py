@@ -123,6 +123,46 @@ class MemberConcern(Base):
     user_id = Column(Integer, nullable=False); message = Column(String, nullable=False)
     created = Column(Float, nullable=False)
 
+class QualityImage(Base):
+    __tablename__ = "quality_images"
+    id = Column(Integer, primary_key=True); sha256 = Column(String, unique=True, nullable=False)
+    mime = Column(String, nullable=False); width = Column(Integer, nullable=False); height = Column(Integer, nullable=False)
+    bytes = Column(Integer, nullable=False); storage_key = Column(String, nullable=False)
+    exif_stripped = Column(Boolean, nullable=False, default=False); faces_blurred = Column(Boolean, nullable=False, default=False)
+    uploaded_by = Column(Integer, nullable=False); order_id = Column(Integer, nullable=False)
+    created_at = Column(Float, nullable=False); retention_until = Column(Float, nullable=False)
+    consent_ok = Column(Boolean, nullable=False, default=False)
+
+class QualitySpec(Base):
+    __tablename__ = "quality_specs"
+    id = Column(Integer, primary_key=True); order_id = Column(Integer, unique=True, nullable=False)
+    checklist = Column(JSON, nullable=False); size_target_cm = Column(JSON)
+    tolerance_pct = Column(Float, nullable=False, default=5); colour_target = Column(JSON)
+    reference_image_id = Column(Integer); approved_by_leader = Column(Boolean, nullable=False, default=False)
+    version = Column(Integer, nullable=False, default=1)
+
+class QualitySample(Base):
+    __tablename__ = "quality_samples"
+    id = Column(Integer, primary_key=True); order_id = Column(Integer, nullable=False); member_id = Column(Integer, nullable=False)
+    stage = Column(String, nullable=False); image_id = Column(Integer); attempt_no = Column(Integer, nullable=False, default=1)
+    status = Column(String, nullable=False, default="received"); ai_result = Column(JSON)
+    agent_versions = Column(JSON); decided_by = Column(Integer); decision = Column(String)
+    rework_pieces = Column(Integer); reason_code = Column(String); reason_text = Column(String)
+    created_at = Column(Float, nullable=False); checked_at = Column(Float); decided_at = Column(Float)
+
+class QualityLabel(Base):
+    __tablename__ = "quality_labels"
+    id = Column(Integer, primary_key=True); sample_id = Column(Integer, nullable=False); item = Column(String, nullable=False)
+    ai_status = Column(String); ai_confidence = Column(Float)
+    human_verdict = Column(String, nullable=False); reason_code = Column(String)
+    created_at = Column(Float, nullable=False)
+
+class QualityModel(Base):
+    __tablename__ = "quality_models"
+    id = Column(Integer, primary_key=True); version = Column(String, nullable=False)
+    created_at = Column(Float, nullable=False); thresholds = Column(JSON); calibration = Column(JSON)
+    metrics = Column(JSON); active = Column(Boolean, nullable=False, default=False)
+
 class DBLedger:
     """Persistent, append-only, hash-chained audit log. Same chain rules as engine.Ledger."""
     def append(self, type_, payload, actor, order_id=None, s=None):
@@ -148,6 +188,9 @@ def ensure_columns():
     """create_all never alters existing tables: add columns introduced after the first deploy."""
     from sqlalchemy import inspect, text
     try:
+        for table in (QualityImage.__table__, QualitySpec.__table__, QualitySample.__table__, QualityLabel.__table__, QualityModel.__table__):
+            if not inspect(engine).has_table(table.name):
+                table.create(engine)
         user_columns = {c["name"] for c in inspect(engine).get_columns("users")}
         if "lang" not in user_columns:
             with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN lang VARCHAR DEFAULT 'en'"))
