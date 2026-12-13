@@ -95,6 +95,104 @@
     "hinglish": "hi",
     "hing": "hing"
   },
+  "buyer_intents": {
+    "reminders_off": {
+      "en": ["stop reminders", "reminders off", "disable delivery reminders"],
+      "hi": ["रिमाइंडर बंद", "डिलीवरी की सूचना बंद", "reminder band"],
+      "mr": ["स्मरणपत्रे बंद", "डिलिव्हरी सूचना बंद"],
+      "bn": ["রিমাইন্ডার বন্ধ", "ডেলিভারির বার্তা বন্ধ"],
+      "ta": ["நினைவூட்டலை நிறுத்து", "டெலிவரி நினைவூட்டலை நிறுத்து"]
+    },
+    "reminders_on": {
+      "en": ["start reminders", "reminders on", "enable delivery reminders"],
+      "hi": ["रिमाइंडर चालू", "डिलीवरी की सूचना चालू", "reminder chalu"],
+      "mr": ["स्मरणपत्रे सुरू", "डिलिव्हरी सूचना सुरू"],
+      "bn": ["রিমাইন্ডার চালু", "ডেলিভারির বার্তা চালু"],
+      "ta": ["நினைவூட்டலை இயக்கு", "டெலிவரி நினைவூட்டலை இயக்கு"]
+    },
+    "cancel_request": {
+      "en": ["cancel", "cancel order", "cancel my order"],
+      "hi": ["ऑर्डर रद्द", "ऑर्डर रद्द करें", "order cancel"],
+      "mr": ["ऑर्डर रद्द", "ऑर्डर रद्द करा"],
+      "bn": ["অর্ডার বাতিল", "অর্ডার বাতিল করুন"],
+      "ta": ["ஆர்டரை ரத்து", "ஆர்டரை ரத்து செய்யவும்"]
+    },
+    "change_request": {
+      "en": ["change order", "change my order", "modify order"],
+      "hi": ["ऑर्डर बदलें", "ऑर्डर में बदलाव", "order badalna"],
+      "mr": ["ऑर्डर बदला", "ऑर्डरमध्ये बदल"],
+      "bn": ["অর্ডার পরিবর্তন", "অর্ডার বদলান"],
+      "ta": ["ஆர்டரை மாற்று", "ஆர்டரில் மாற்றம்"]
+    },
+    "reorder": {
+      "en": ["reorder", "repeat order", "same as last time"],
+      "hi": ["फिर से ऑर्डर", "पिछला ऑर्डर दोहराएं", "pichla order phir se"],
+      "mr": ["पुन्हा ऑर्डर", "मागची ऑर्डर पुन्हा"],
+      "bn": ["আবার অর্ডার", "আগের অর্ডার আবার"],
+      "ta": ["மீண்டும் ஆர்டர்", "முந்தைய ஆர்டரை மீண்டும்"]
+    },
+    "status": {
+      "en": ["status", "order status", "track my order", "where is my order"],
+      "hi": ["ऑर्डर की स्थिति", "मेरा ऑर्डर कहाँ", "ऑर्डर स्टेटस", "mera order kahan"],
+      "mr": ["ऑर्डरची स्थिती", "माझी ऑर्डर कुठे"],
+      "bn": ["অর্ডারের অবস্থা", "আমার অর্ডার কোথায়"],
+      "ta": ["ஆர்டர் நிலை", "என் ஆர்டர் எங்கே"]
+    },
+    "quote": {
+      "en": ["quote", "price for", "how much for", "instant quote"],
+      "hi": ["कीमत बताएं", "कितना होगा", "भाव बताएं", "quote"],
+      "mr": ["किंमत सांगा", "किती किंमत", "दर सांगा"],
+      "bn": ["দাম বলুন", "কত দাম", "দর জানতে চাই"],
+      "ta": ["விலை சொல்லுங்கள்", "எவ்வளவு விலை", "விலை கேட்க"]
+    }
+  },
+  "buyer_status_labels": {
+    "en": {
+      "submitted": "Waiting for group review", "quoted": "Quote ready",
+      "accepted": "Order confirmed", "planned": "Work is being planned",
+      "in_production": "In production", "payout_pending": "In production",
+      "settled": "Preparing for delivery", "ready_for_delivery": "Ready for delivery",
+      "dispatched": "On the way", "partially_delivered": "Partly delivered",
+      "closed": "Delivered", "blocked": "On hold; the group will update you",
+      "cancelled": "Cancelled"
+    },
+    "hi": {
+      "submitted": "समूह की समीक्षा का इंतज़ार", "quoted": "कीमत तैयार",
+      "accepted": "ऑर्डर की पुष्टि हुई", "planned": "काम की योजना बन रही है",
+      "in_production": "काम चल रहा है", "payout_pending": "काम चल रहा है",
+      "settled": "डिलीवरी की तैयारी", "ready_for_delivery": "डिलीवरी के लिए तैयार",
+      "dispatched": "रास्ते में है", "partially_delivered": "कुछ सामान पहुँचा",
+      "closed": "डिलीवरी पूरी हुई", "blocked": "रुका हुआ; समूह आपको बताएगा",
+      "cancelled": "रद्द"
+    },
+    "mr": {
+      "submitted": "गटाच्या तपासणीची प्रतीक्षा", "quoted": "किंमत तयार",
+      "accepted": "ऑर्डर निश्चित", "planned": "कामाचे नियोजन सुरू",
+      "in_production": "काम सुरू आहे", "payout_pending": "काम सुरू आहे",
+      "settled": "डिलिव्हरीची तयारी", "ready_for_delivery": "डिलिव्हरीसाठी तयार",
+      "dispatched": "मार्गावर आहे", "partially_delivered": "काही सामान मिळाले",
+      "closed": "डिलिव्हरी पूर्ण", "blocked": "थांबले आहे; गट कळवेल",
+      "cancelled": "रद्द"
+    },
+    "bn": {
+      "submitted": "দলের পর্যালোচনার অপেক্ষায়", "quoted": "দাম প্রস্তুত",
+      "accepted": "অর্ডার নিশ্চিত", "planned": "কাজের পরিকল্পনা হচ্ছে",
+      "in_production": "কাজ চলছে", "payout_pending": "কাজ চলছে",
+      "settled": "ডেলিভারির প্রস্তুতি", "ready_for_delivery": "ডেলিভারির জন্য প্রস্তুত",
+      "dispatched": "পথে আছে", "partially_delivered": "কিছু পণ্য পৌঁছেছে",
+      "closed": "ডেলিভারি সম্পন্ন", "blocked": "স্থগিত; দল আপনাকে জানাবে",
+      "cancelled": "বাতিল"
+    },
+    "ta": {
+      "submitted": "குழுவின் பரிசீலனைக்காக காத்திருக்கிறது", "quoted": "விலை தயார்",
+      "accepted": "ஆர்டர் உறுதிசெய்யப்பட்டது", "planned": "வேலை திட்டமிடப்படுகிறது",
+      "in_production": "வேலை நடைபெறுகிறது", "payout_pending": "வேலை நடைபெறுகிறது",
+      "settled": "டெலிவரிக்குத் தயாராகிறது", "ready_for_delivery": "டெலிவரிக்குத் தயார்",
+      "dispatched": "வழியில் உள்ளது", "partially_delivered": "சில பொருட்கள் வந்தன",
+      "closed": "டெலிவரி முடிந்தது", "blocked": "நிறுத்தப்பட்டுள்ளது; குழு தெரிவிக்கும்",
+      "cancelled": "ரத்து செய்யப்பட்டது"
+    }
+  },
   "messages": {
     "welcome_language": {
       "en": "Welcome to Sakhi Khata.\nChoose your language:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்\nYou can also type Hinglish for Hindi.",
@@ -159,6 +257,253 @@
       "mr": "कृपया 1 ते 300 अक्षरांत कारण द्या, किंवा कोट न पाठवण्यासाठी 9 लिहा.",
       "bn": "অনুগ্রহ করে ১ থেকে ৩০০ অক্ষরের মধ্যে কারণ লিখুন, অথবা কোট না পাঠাতে ৯ লিখুন।",
       "ta": "1 முதல் 300 எழுத்துகளுக்குள் காரணத்தை அனுப்பவும், அல்லது விலையை அனுப்பாமல் இருக்க 9 என்று பதிலளிக்கவும்."
+    },
+    "buyer_status_none": {
+      "en": "I couldn't find that order in your account.",
+      "hi": "यह ऑर्डर आपके खाते में नहीं मिला।",
+      "mr": "ही ऑर्डर तुमच्या खात्यात सापडली नाही.",
+      "bn": "আপনার অ্যাকাউন্টে এই অর্ডারটি পাওয়া যায়নি।",
+      "ta": "இந்த ஆர்டர் உங்கள் கணக்கில் கிடைக்கவில்லை."
+    },
+    "buyer_status_empty": {
+      "en": "No orders yet.",
+      "hi": "अभी आपका कोई ऑर्डर नहीं है।",
+      "mr": "तुमची अजून कोणतीही ऑर्डर नाही.",
+      "bn": "আপনার এখনও কোনো অর্ডার নেই।",
+      "ta": "உங்களுக்கு இன்னும் ஆர்டர்கள் இல்லை."
+    },
+    "buyer_status_line": {
+      "en": "Order #{order}: {product}, {quantity} pieces — {status}. Delivered {delivered} of {ordered}; {remaining} remaining.",
+      "hi": "ऑर्डर #{order}: {product}, {quantity} पीस — {status}। {ordered} में से {delivered} पहुँचे; {remaining} बाकी।",
+      "mr": "ऑर्डर #{order}: {product}, {quantity} नग — {status}. {ordered} पैकी {delivered} मिळाले; {remaining} बाकी.",
+      "bn": "অর্ডার #{order}: {product}, {quantity}টি — {status}। {ordered}-এর মধ্যে {delivered}টি পৌঁছেছে; {remaining}টি বাকি।",
+      "ta": "ஆர்டர் #{order}: {product}, {quantity} பொருட்கள் — {status}. {ordered}-இல் {delivered} வந்தன; {remaining} மீதம்."
+    },
+    "buyer_order_list": {
+      "en": "Your recent orders:\n{orders}\nReply with an order number.",
+      "hi": "आपके हाल के ऑर्डर:\n{orders}\nकिसी ऑर्डर नंबर से जवाब दें।",
+      "mr": "तुमच्या अलीकडील ऑर्डर:\n{orders}\nऑर्डर क्रमांकाने उत्तर द्या.",
+      "bn": "আপনার সাম্প্রতিক অর্ডার:\n{orders}\nএকটি অর্ডার নম্বর দিয়ে উত্তর দিন।",
+      "ta": "உங்கள் சமீபத்திய ஆர்டர்கள்:\n{orders}\nஆர்டர் எண்ணுடன் பதிலளிக்கவும்."
+    },
+    "buyer_quote_product": {
+      "en": "Which product would you like a quote for? Choose: {products}",
+      "hi": "किस उत्पाद की कीमत चाहिए? चुनें: {products}",
+      "mr": "कोणत्या उत्पादनाची किंमत हवी? निवडा: {products}",
+      "bn": "কোন পণ্যের দাম জানতে চান? বেছে নিন: {products}",
+      "ta": "எந்தப் பொருளுக்கு விலை வேண்டும்? தேர்வு செய்யவும்: {products}"
+    },
+    "buyer_quote_quantity": {
+      "en": "How many pieces would you like?",
+      "hi": "कितने पीस चाहिए?",
+      "mr": "किती नग हवेत?",
+      "bn": "কতটি পিস চান?",
+      "ta": "எத்தனை பொருட்கள் வேண்டும்?"
+    },
+    "buyer_quote_deadline": {
+      "en": "How many days do you have for delivery?",
+      "hi": "डिलीवरी के लिए कितने दिन हैं?",
+      "mr": "डिलिव्हरीसाठी किती दिवस आहेत?",
+      "bn": "ডেলিভারির জন্য কত দিন সময় আছে?",
+      "ta": "டெலிவரிக்கு எத்தனை நாட்கள் உள்ளன?"
+    },
+    "buyer_quote_confirm": {
+      "en": "Please check this quote request: {product}, {quantity} pieces, delivery in {days} days. Reply 1 to request the quote, or 2 to cancel. No order will be placed.",
+      "hi": "कीमत की इस जानकारी को जाँचें: {product}, {quantity} पीस, {days} दिनों में डिलीवरी। कीमत माँगने के लिए 1, रद्द करने के लिए 2 लिखें। कोई ऑर्डर नहीं बनेगा।",
+      "mr": "किंमत विनंती तपासा: {product}, {quantity} नग, {days} दिवसांत डिलिव्हरी. विनंतीसाठी 1 किंवा रद्द करण्यासाठी 2 लिहा. ऑर्डर तयार होणार नाही.",
+      "bn": "দামের অনুরোধটি দেখুন: {product}, {quantity}টি, {days} দিনের মধ্যে ডেলিভারি। দাম চাইতে ১, বাতিল করতে ২ লিখুন। কোনো অর্ডার তৈরি হবে না।",
+      "ta": "விலை கோரிக்கையைச் சரிபார்க்கவும்: {product}, {quantity} பொருட்கள், {days} நாட்களில் டெலிவரி. கோர 1, ரத்து செய்ய 2 என்று பதிலளிக்கவும். ஆர்டர் உருவாகாது."
+    },
+    "buyer_quote_ready": {
+      "en": "Estimated quote for {product}: ₹{quote} per piece, ₹{total} total for {quantity} pieces. Delivery requested in {days} days. This is an estimate; the group confirms before an order is placed.",
+      "hi": "{product} की अनुमानित कीमत: ₹{quote} प्रति पीस, {quantity} पीस के कुल ₹{total}। माँगी गई डिलीवरी {days} दिनों में है। यह अनुमान है; ऑर्डर से पहले समूह पुष्टि करेगा।",
+      "mr": "{product} ची अंदाजे किंमत: ₹{quote} प्रति नग, {quantity} नगांसाठी एकूण ₹{total}. मागितलेली डिलिव्हरी {days} दिवसांत. हा अंदाज आहे; ऑर्डरपूर्वी गट पुष्टी करेल.",
+      "bn": "{product}-এর আনুমানিক দাম: প্রতি পিস ₹{quote}, {quantity}টির মোট ₹{total}। ডেলিভারি {days} দিনের মধ্যে চাওয়া হয়েছে। এটি অনুমান; অর্ডারের আগে দল নিশ্চিত করবে।",
+      "ta": "{product}-க்கான மதிப்பீட்டு விலை: ஒரு பொருளுக்கு ₹{quote}, {quantity} பொருட்களுக்கு மொத்தம் ₹{total}. {days} நாட்களில் டெலிவரி கோரப்பட்டுள்ளது. இது மதிப்பீடு; ஆர்டருக்கு முன் குழு உறுதிப்படுத்தும்."
+    },
+    "buyer_quote_review": {
+      "en": "The group will confirm shortly (request #{request}). No price or delivery date is promised yet.",
+      "hi": "समूह जल्द पुष्टि करेगा (अनुरोध #{request})। अभी कीमत या डिलीवरी की तारीख का वादा नहीं है।",
+      "mr": "गट लवकरच पुष्टी करेल (विनंती #{request}). किंमत किंवा डिलिव्हरीची तारीख अजून निश्चित नाही.",
+      "bn": "দল শিগগিরই নিশ্চিত করবে (অনুরোধ #{request})। এখনো দাম বা ডেলিভারির তারিখের প্রতিশ্রুতি নেই।",
+      "ta": "குழு விரைவில் உறுதிப்படுத்தும் (கோரிக்கை #{request}). விலையோ டெலிவரி தேதியோ இன்னும் உறுதி செய்யப்படவில்லை."
+    },
+    "buyer_reorder_confirm": {
+      "en": "Repeat order #{previous}: {product}, {quantity} pieces, ₹{price} each, delivery in {days} days. Details: {details}. Reply 1 to place this order, 2 to start a fresh order, or 3 to cancel.",
+      "hi": "ऑर्डर #{previous} फिर से: {product}, {quantity} पीस, ₹{price} प्रति पीस, {days} दिनों में डिलीवरी। विवरण: {details}। ऑर्डर के लिए 1, नया ऑर्डर शुरू करने के लिए 2, रद्द करने के लिए 3 लिखें।",
+      "mr": "ऑर्डर #{previous} पुन्हा: {product}, {quantity} नग, ₹{price} प्रति नग, {days} दिवसांत डिलिव्हरी. तपशील: {details}. ऑर्डरसाठी 1, नवीन ऑर्डरसाठी 2, रद्द करण्यासाठी 3 लिहा.",
+      "bn": "অর্ডার #{previous} আবার: {product}, {quantity}টি, প্রতি পিস ₹{price}, {days} দিনের মধ্যে ডেলিভারি। বিবরণ: {details}। অর্ডার দিতে ১, নতুন অর্ডার শুরু করতে ২, বাতিল করতে ৩ লিখুন।",
+      "ta": "ஆர்டர் #{previous} மீண்டும்: {product}, {quantity} பொருட்கள், ஒவ்வொன்றும் ₹{price}, {days} நாட்களில் டெலிவரி. விவரம்: {details}. ஆர்டர் செய்ய 1, புதிய ஆர்டருக்கு 2, ரத்து செய்ய 3 என்று பதிலளிக்கவும்."
+    },
+    "buyer_reorder_none": {
+      "en": "I couldn't find a previous order to repeat.",
+      "hi": "दोहराने के लिए पिछला ऑर्डर नहीं मिला।",
+      "mr": "पुन्हा करण्यासाठी मागील ऑर्डर सापडली नाही.",
+      "bn": "আবার করার মতো আগের অর্ডার পাওয়া যায়নি।",
+      "ta": "மீண்டும் செய்ய முந்தைய ஆர்டர் கிடைக்கவில்லை."
+    },
+    "buyer_request_details": {
+      "en": "Tell me the cancellation reason or the change you want. For an optional cancellation reason, reply SKIP.",
+      "hi": "रद्द करने का कारण या बदलाव बताएँ। कारण नहीं देना हो तो SKIP लिखें।",
+      "mr": "रद्द करण्याचे कारण किंवा हवा असलेला बदल सांगा. कारण द्यायचे नसल्यास SKIP लिहा.",
+      "bn": "বাতিলের কারণ বা কী পরিবর্তন চান জানান। কারণ না দিতে চাইলে SKIP লিখুন।",
+      "ta": "ரத்துக்கான காரணம் அல்லது மாற்றம் என்ன என்பதைச் சொல்லவும். காரணம் தர வேண்டாமெனில் SKIP எனப் பதிலளிக்கவும்."
+    },
+    "buyer_request_pick": {
+      "en": "Which order should this {request_type} request be for?\n{orders}",
+      "hi": "यह {request_type} अनुरोध किस ऑर्डर के लिए है?\n{orders}",
+      "mr": "ही {request_type} विनंती कोणत्या ऑर्डरसाठी आहे?\n{orders}",
+      "bn": "এই {request_type} অনুরোধটি কোন অর্ডারের জন্য?\n{orders}",
+      "ta": "இந்த {request_type} கோரிக்கை எந்த ஆர்டருக்கானது?\n{orders}"
+    },
+    "buyer_reorder_details": {
+      "en": "Size: {size}; colour: {colour}; specifications: {specs}; delivery place: {location}; packaging: {packaging}; requested date: {date}",
+      "hi": "आकार: {size}; रंग: {colour}; विवरण: {specs}; डिलीवरी स्थान: {location}; पैकिंग: {packaging}; माँगी गई तारीख: {date}",
+      "mr": "आकार: {size}; रंग: {colour}; तपशील: {specs}; डिलिव्हरीचे ठिकाण: {location}; पॅकिंग: {packaging}; मागितलेली तारीख: {date}",
+      "bn": "আকার: {size}; রং: {colour}; বিবরণ: {specs}; ডেলিভারির স্থান: {location}; প্যাকিং: {packaging}; চাওয়া তারিখ: {date}",
+      "ta": "அளவு: {size}; நிறம்: {colour}; விவரம்: {specs}; டெலிவரி இடம்: {location}; பேக்கிங்: {packaging}; கோரிய தேதி: {date}"
+    },
+    "buyer_request_confirm": {
+      "en": "Send a {request_type} request for order #{order}? Details: {details}. The group must review it; nothing changes now. Reply 1 to send or 2 to cancel.",
+      "hi": "ऑर्डर #{order} के लिए {request_type} अनुरोध भेजें? विवरण: {details}। समूह इसकी समीक्षा करेगा; अभी कुछ नहीं बदलेगा। भेजने के लिए 1, रद्द करने के लिए 2 लिखें।",
+      "mr": "ऑर्डर #{order} साठी {request_type} विनंती पाठवायची? तपशील: {details}. गट तपासेल; आत्ता काहीही बदलणार नाही. पाठवण्यासाठी 1, रद्द करण्यासाठी 2 लिहा.",
+      "bn": "অর্ডার #{order}-এর জন্য {request_type} অনুরোধ পাঠাবেন? বিবরণ: {details}। দল পর্যালোচনা করবে; এখন কিছু বদলাবে না। পাঠাতে ১, বাতিল করতে ২ লিখুন।",
+      "ta": "ஆர்டர் #{order}-க்கு {request_type} கோரிக்கையை அனுப்பவா? விவரம்: {details}. குழு பரிசீலிக்கும்; இப்போது எதுவும் மாறாது. அனுப்ப 1, ரத்து செய்ய 2 எனப் பதிலளிக்கவும்."
+    },
+    "buyer_request_cancel": {
+      "en": "cancellation", "hi": "रद्द करने का", "mr": "रद्द करण्याची",
+      "bn": "বাতিলের", "ta": "ரத்துச் செய்யும்"
+    },
+    "buyer_request_change": {
+      "en": "change", "hi": "बदलाव", "mr": "बदलाची",
+      "bn": "পরিবর্তনের", "ta": "மாற்ற"
+    },
+    "buyer_request_sent": {
+      "en": "Request #{request} for order #{order} was sent to the group. It has not been applied; the group will reply.",
+      "hi": "ऑर्डर #{order} का अनुरोध #{request} समूह को भेजा गया। इसे लागू नहीं किया गया है; समूह जवाब देगा।",
+      "mr": "ऑर्डर #{order} ची विनंती #{request} गटाला पाठवली. ती लागू केलेली नाही; गट उत्तर देईल.",
+      "bn": "অর্ডার #{order}-এর অনুরোধ #{request} দলকে পাঠানো হয়েছে। এটি কার্যকর হয়নি; দল উত্তর দেবে।",
+      "ta": "ஆர்டர் #{order}-க்கான கோரிக்கை #{request} குழுவிற்கு அனுப்பப்பட்டது. இது செயல்படுத்தப்படவில்லை; குழு பதிலளிக்கும்."
+    },
+    "buyer_request_cancelled": {
+      "en": "Okay. Nothing was changed.",
+      "hi": "ठीक है। कुछ नहीं बदला गया।",
+      "mr": "ठीक आहे. काहीही बदलले नाही.",
+      "bn": "ঠিক আছে। কিছুই পরিবর্তন করা হয়নি।",
+      "ta": "சரி. எதுவும் மாற்றப்படவில்லை."
+    },
+    "buyer_group_required": {
+      "en": "Choose your group first by sending CHANGE GROUP, then ask for the quote again.",
+      "hi": "पहले CHANGE GROUP भेजकर अपना समूह चुनें, फिर कीमत पूछें।",
+      "mr": "आधी CHANGE GROUP पाठवून तुमचा गट निवडा, मग किंमत विचारा.",
+      "bn": "আগে CHANGE GROUP পাঠিয়ে আপনার দল বেছে নিন, তারপর দাম জানতে চান।",
+      "ta": "முதலில் CHANGE GROUP அனுப்பி உங்கள் குழுவைத் தேர்ந்தெடுத்து, பிறகு விலை கேளுங்கள்."
+    },
+    "buyer_reminder_pref_confirm": {
+      "en": "Turn delivery reminders {choice}? Reply 1 to confirm or 2 to cancel.",
+      "hi": "डिलीवरी रिमाइंडर {choice} करें? पुष्टि के लिए 1, रद्द करने के लिए 2 लिखें।",
+      "mr": "डिलिव्हरी स्मरणपत्रे {choice}? पुष्टीसाठी 1 किंवा रद्द करण्यासाठी 2 लिहा.",
+      "bn": "ডেলিভারি রিমাইন্ডার {choice} করবেন? নিশ্চিত করতে ১, বাতিল করতে ২ লিখুন।",
+      "ta": "டெலிவரி நினைவூட்டல்களை {choice}? உறுதிசெய்ய 1, ரத்து செய்ய 2 எனப் பதிலளிக்கவும்."
+    },
+    "buyer_reminders_on": {
+      "en": "Delivery reminders are on.",
+      "hi": "डिलीवरी रिमाइंडर चालू हैं।",
+      "mr": "डिलिव्हरी स्मरणपत्रे सुरू आहेत.",
+      "bn": "ডেলিভারি রিমাইন্ডার চালু আছে।",
+      "ta": "டெலிவரி நினைவூட்டல்கள் இயக்கப்பட்டுள்ளன."
+    },
+    "buyer_reminders_off": {
+      "en": "Delivery reminders are off.",
+      "hi": "डिलीवरी रिमाइंडर बंद हैं।",
+      "mr": "डिलिव्हरी स्मरणपत्रे बंद आहेत.",
+      "bn": "ডেলিভারি রিমাইন্ডার বন্ধ আছে।",
+      "ta": "டெலிவரி நினைவூட்டல்கள் நிறுத்தப்பட்டுள்ளன."
+    },
+    "buyer_reminder_choice_on": {
+      "en": "on", "hi": "चालू", "mr": "सुरू", "bn": "চালু", "ta": "இயக்க"
+    },
+    "buyer_reminder_choice_off": {
+      "en": "off", "hi": "बंद", "mr": "बंद", "bn": "বন্ধ", "ta": "நிறுத்த"
+    },
+    "buyer_delivery_reminder_preview": {
+      "en": "Delivery update for order #{order} ({product}): {status}. Delivered {delivered} of {ordered}. Reply STATUS for details or STOP REMINDERS to opt out.",
+      "hi": "ऑर्डर #{order} ({product}) की डिलीवरी जानकारी: {status}। {ordered} में से {delivered} पहुँचे। जानकारी के लिए STATUS या रिमाइंडर बंद करने के लिए STOP REMINDERS लिखें।",
+      "mr": "ऑर्डर #{order} ({product}) ची डिलिव्हरी माहिती: {status}. {ordered} पैकी {delivered} मिळाले. तपशीलासाठी STATUS किंवा स्मरणपत्रे बंद करण्यासाठी STOP REMINDERS लिहा.",
+      "bn": "অর্ডার #{order} ({product}) ডেলিভারি আপডেট: {status}। {ordered}-এর মধ্যে {delivered}টি পৌঁছেছে। বিস্তারিত জানতে STATUS বা রিমাইন্ডার বন্ধ করতে STOP REMINDERS লিখুন।",
+      "ta": "ஆர்டர் #{order} ({product}) டெலிவரி தகவல்: {status}. {ordered}-இல் {delivered} வந்தன. விவரத்திற்கு STATUS அல்லது நினைவூட்டலை நிறுத்த STOP REMINDERS எனப் பதிலளிக்கவும்."
+    },
+    "buyer_leader_request_alert": {
+      "en": "Buyer request #{request} from {buyer}: {request_type}. Order #{order}; {product}, {quantity} pieces, requested in {days} days. Details/review: {summary}. Please review; nothing was applied automatically.",
+      "hi": "{buyer} का खरीदार अनुरोध #{request}: {request_type}। ऑर्डर #{order}; {product}, {quantity} पीस, {days} दिनों में चाहिए। विवरण/समीक्षा: {summary}। कृपया देखें; कुछ भी अपने-आप लागू नहीं हुआ।",
+      "mr": "{buyer} ची खरेदीदार विनंती #{request}: {request_type}. ऑर्डर #{order}; {product}, {quantity} नग, {days} दिवसांत हवे. तपशील/तपासणी: {summary}. कृपया पाहा; काहीही आपोआप लागू झाले नाही.",
+      "bn": "{buyer}-এর ক্রেতার অনুরোধ #{request}: {request_type}। অর্ডার #{order}; {product}, {quantity}টি, {days} দিনের মধ্যে চাওয়া। বিবরণ/পর্যালোচনা: {summary}। অনুগ্রহ করে দেখুন; কিছুই স্বয়ংক্রিয়ভাবে কার্যকর হয়নি।",
+      "ta": "{buyer} வழங்கிய வாங்குபவர் கோரிக்கை #{request}: {request_type}. ஆர்டர் #{order}; {product}, {quantity} பொருட்கள், {days} நாட்களில் வேண்டும். விவரம்/பரிசீலனை: {summary}. பார்க்கவும்; எதுவும் தானாகச் செயல்படுத்தப்படவில்லை."
+    },
+    "buyer_quote_review_reason_below_floor": {
+      "en": "calculated quote is below the price guardrail",
+      "hi": "गणना की गई कीमत न्यूनतम सीमा से कम है",
+      "mr": "गणना केलेली किंमत किमान मर्यादेपेक्षा कमी आहे",
+      "bn": "গণনা করা দাম ন্যূনতম সীমার নিচে",
+      "ta": "கணக்கிட்ட விலை குறைந்தபட்ச வரம்புக்குக் கீழே உள்ளது"
+    },
+    "buyer_quote_review_reason_deadline_infeasible": {
+      "en": "requested delivery timing needs group review",
+      "hi": "माँगी गई डिलीवरी अवधि की समूह को समीक्षा करनी है",
+      "mr": "मागितलेल्या डिलिव्हरी वेळेची गटाने तपासणी करावी",
+      "bn": "চাওয়া ডেলিভারির সময় দলের পর্যালোচনা দরকার",
+      "ta": "கோரிய டெலிவரி நேரத்தை குழு பரிசீலிக்க வேண்டும்"
+    },
+    "buyer_quote_review_reason_cannot_evaluate": {
+      "en": "the quote could not be safely calculated",
+      "hi": "कीमत की सुरक्षित गणना नहीं हो सकी",
+      "mr": "किंमतीची सुरक्षित गणना होऊ शकली नाही",
+      "bn": "নিরাপদে দাম গণনা করা যায়নি",
+      "ta": "விலையை பாதுகாப்பாகக் கணக்கிட முடியவில்லை"
+    },
+    "buyer_request_quote_review": {
+      "en": "quote review", "hi": "कीमत की समीक्षा", "mr": "किंमत तपासणी",
+      "bn": "দাম পর্যালোচনা", "ta": "விலை பரிசீலனை"
+    },
+    "buyer_request_no_details": {
+      "en": "No extra details supplied", "hi": "अतिरिक्त विवरण नहीं",
+      "mr": "अतिरिक्त तपशील नाहीत", "bn": "অতিরিক্ত বিবরণ নেই",
+      "ta": "கூடுதல் விவரம் இல்லை"
+    },
+    "buyer_requests_header": {
+      "en": "Pending buyer requests (review and follow up; nothing is applied automatically):",
+      "hi": "खरीदार के लंबित अनुरोध (समीक्षा करें; कुछ भी अपने-आप लागू नहीं होगा):",
+      "mr": "खरेदीदाराच्या प्रलंबित विनंत्या (तपासा; काहीही आपोआप लागू होणार नाही):",
+      "bn": "ক্রেতার অপেক্ষমাণ অনুরোধ (পর্যালোচনা করুন; কিছুই স্বয়ংক্রিয়ভাবে কার্যকর হয় না):",
+      "ta": "நிலுவையிலுள்ள வாங்குபவர் கோரிக்கைகள் (பரிசீலிக்கவும்; எதுவும் தானாகச் செயல்படுத்தப்படாது):"
+    },
+    "buyer_requests_empty": {
+      "en": "There are no pending buyer requests for your group.",
+      "hi": "आपके समूह के लिए कोई खरीदार अनुरोध लंबित नहीं है।",
+      "mr": "तुमच्या गटासाठी खरेदीदाराची कोणतीही विनंती प्रलंबित नाही.",
+      "bn": "আপনার দলের জন্য কোনো ক্রেতার অনুরোধ অপেক্ষমাণ নেই।",
+      "ta": "உங்கள் குழுவிற்கான நிலுவையிலுள்ள வாங்குபவர் கோரிக்கைகள் இல்லை."
+    },
+    "buyer_request_queue_line": {
+      "en": "Request #{request} from {buyer}: {request_type}; order #{order}. {summary}",
+      "hi": "{buyer} का अनुरोध #{request}: {request_type}; ऑर्डर #{order}। {summary}",
+      "mr": "{buyer} ची विनंती #{request}: {request_type}; ऑर्डर #{order}. {summary}",
+      "bn": "{buyer}-এর অনুরোধ #{request}: {request_type}; অর্ডার #{order}। {summary}",
+      "ta": "{buyer} வழங்கிய கோரிக்கை #{request}: {request_type}; ஆர்டர் #{order}. {summary}"
+    },
+    "buyer_request_quote_summary": {
+      "en": "{product}, {quantity} pieces, requested in {days} days; {reason}",
+      "hi": "{product}, {quantity} पीस, {days} दिनों में चाहिए; {reason}",
+      "mr": "{product}, {quantity} नग, {days} दिवसांत हवे; {reason}",
+      "bn": "{product}, {quantity}টি, {days} দিনের মধ্যে চাওয়া; {reason}",
+      "ta": "{product}, {quantity} பொருட்கள், {days} நாட்களில் தேவை; {reason}"
+    },
+    "buyer_number_fallback": {
+      "en": "I could not safely format the details. Numbers: {numbers}. The group will confirm shortly.",
+      "hi": "विवरण सुरक्षित रूप से नहीं दिखा सका। संख्याएँ: {numbers}। समूह जल्द पुष्टि करेगा।",
+      "mr": "तपशील सुरक्षितपणे दाखवता आले नाहीत. संख्या: {numbers}. गट लवकरच पुष्टी करेल.",
+      "bn": "বিবরণ নিরাপদে দেখানো যায়নি। সংখ্যা: {numbers}। দল শিগগিরই নিশ্চিত করবে।",
+      "ta": "விவரங்களை பாதுகாப்பாகக் காட்ட முடியவில்லை. எண்கள்: {numbers}. குழு விரைவில் உறுதிப்படுத்தும்."
     }
   },
   "pay_templates": {

@@ -2,6 +2,7 @@
 import hashlib, logging, math, os, time
 from decimal import Decimal as D
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
 import pay_explainer
@@ -159,6 +160,8 @@ def _lang(s, uid):
     u = s.get(db.User, uid); return (u.lang if u and u.lang else "en")
 def _leader_only(user):
     if user["role"] != "leader": raise Err(403, "Only the group leader can do this")
+def _buyer_only(user):
+    if user["role"] != "buyer": raise Err(403, "Only a registered buyer can do this")
 def _n_members(o): return len({x["member"] for x in (o.data.get("plan") or {}).get("assignments", [])})
 def _days_left(o, now=None):
     """Whole days until the real delivery date (negative = overdue). None until work has started."""
@@ -450,6 +453,189 @@ def buyer_products(user):
     if user["role"] != "buyer": raise Err(403, "Only buyers can view these products")
     return [{"key": key, "label": product["label"], "unit": product["unit"]}
             for key, product in defaults.TEMPLATES.items()]
+
+def _buyer_group_id(s, user):
+    _buyer_only(user)
+    profile = s.get(db.User, user["id"])
+    if not profile:
+        raise Err(404, "Buyer not found")
+    group_id = profile.preferred_group_id
+    if not group_id:
+        rows = list(s.scalars(select(db.Group).order_by(db.Group.id)))
+        if len(rows) == 1:
+            group_id = rows[0].id
+    if not group_id or not s.get(db.Group, group_id):
+        raise Err(409, "Choose a group before requesting a quote")
+    return int(group_id)
+
+def buyer_orders(user):
+    _buyer_only(user)
+    with db.S() as s:
+        rows = s.scalars(select(db.Order).where(
+            db.Order.buyer_id == user["id"]
+        ).order_by(db.Order.id.desc()))
+        return [_view(s, order, user) for order in rows]
+
+def buyer_reorder_data(user, order_id):
+    _buyer_only(user)
+    with db.S() as s:
+        order = _order(s, order_id, user)
+        return {
+            "id": order.id, "group_id": order.group_id,
+            "order": dict(order.data.get("order") or {}),
+        }
+
+def _notify_buyer_request(s, request):
+    leaders = list(s.scalars(select(db.User).where(
+        db.User.group_id == request.group_id, db.User.role == "leader",
+        db.User.active == True)))  # noqa: E712
+    details = request.details or {}
+    buyer = s.get(db.User, request.buyer_id)
+    buyer_name = buyer.name if buyer and buyer.name else "Buyer"
+    for leader in leaders:
+        lang = leader.preferred_language or leader.lang or "en"
+        request_label = i18n.t("buyer_request_" + request.kind, lang)
+        if request.kind == "quote_review":
+            summary = i18n.t(
+                "buyer_quote_review_reason_" + details.get("review_reason", "cannot_evaluate"),
+                lang,
+            )
+        else:
+            summary = details.get("message") or i18n.t("buyer_request_no_details", lang)
+        sent = notify.send(leader.phone, i18n.t(
+            "buyer_leader_request_alert", lang,
+            request=request.id, request_type=request_label, buyer=buyer_name,
+            order=request.order_id or "-", product=details.get("product") or "-",
+            quantity=details.get("qty") or "-", days=details.get("deadline_days") or "-",
+            summary=summary,
+        ))
+        if not sent:
+            log.warning("Buyer request leader notification delivery failed")
+
+def _create_buyer_request(s, user, group_id, kind, details, order_id=None):
+    request = db.BuyerRequest(
+        buyer_id=user["id"], group_id=group_id, order_id=order_id,
+        kind=kind, details=details, status="pending", created=time.time(),
+    )
+    s.add(request)
+    s.flush()
+    LED.append("buyer.requested", {
+        "request_id": request.id, "kind": kind, "group_id": group_id,
+        "order_id": order_id,
+    }, f"buyer:{user['id']}", order_id, s=s)
+    s.commit()
+    _notify_buyer_request(s, request)
+    return request
+
+def buyer_quote(user, details):
+    """Return only a safe quote; create a leader-review request when pricing or timing is uncertain."""
+    _buyer_only(user)
+    try:
+        quantity = int(details.get("qty"))
+        days = int(details.get("deadline_days"))
+    except (TypeError, ValueError):
+        raise Err(422, "A quantity and delivery deadline are required")
+    if not 1 <= quantity <= 100000 or not 1 <= days <= 365:
+        raise Err(422, "Quantity or delivery deadline is outside the allowed range")
+    product_key = _product_key(details.get("product"))
+    if product_key not in defaults.TEMPLATES:
+        raise Err(422, "Choose a listed product")
+    order_details = {
+        "product": defaults.TEMPLATES[product_key]["label"],
+        "product_key": product_key, "qty": quantity, "deadline_days": days,
+    }
+
+    with db.S() as s:
+        group_id = _buyer_group_id(s, user)
+        reason = "cannot_evaluate"
+        quote = None
+        review_required = False
+        try:
+            card = ratecards.active(s, group_id, product_key)
+            floor_check = E.price_check(
+                quantity, **card["cost"], offered="1"
+            )
+            quote = floor_check["suggested_counter"]
+            analysis = E.price_check(quantity, **card["cost"], offered=quote)
+            members = [{
+                "id": member.id, "name": member.name,
+                "skills": member.skills or [], "capacity": member.capacity or 1,
+            } for member in s.scalars(select(db.User).where(
+                db.User.group_id == group_id, db.User.role == "seller",
+                db.User.active == True))]  # noqa: E712
+            fit = E.allocate(quantity, card["stages"], members, days=days) if members else {
+                "feasible": False, "issues": ["No available members"],
+            }
+            if analysis["below_floor"]:
+                review_required, reason = True, "below_floor"
+            elif not fit["feasible"]:
+                review_required, reason = True, "deadline_infeasible"
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            review_required, reason = True, "cannot_evaluate"
+
+        if review_required:
+            order_details["review_reason"] = reason
+            request = _create_buyer_request(
+                s, user, group_id, "quote_review", order_details,
+            )
+            return {"status": "review", "request_id": request.id}
+
+        total = E.q(D(str(quote)) * quantity)
+        return {
+            "status": "quoted", "product": order_details["product"],
+            "quantity": quantity, "deadline_days": days,
+            "quote": str(quote), "total": str(total),
+        }
+
+def buyer_request_order_change(user, order_id, request_kind, message=""):
+    _buyer_only(user)
+    if request_kind not in ("cancel", "change"):
+        raise Err(422, "Choose a cancellation or change request")
+    message = str(message or "").strip()[:500]
+    with db.S() as s:
+        order = _order(s, order_id, user)
+        if order.status in ("closed", "cancelled"):
+            raise Err(409, "This order is already closed")
+        request = _create_buyer_request(
+            s, user, order.group_id, request_kind,
+            {"message": message}, order.id,
+        )
+        return {"request_id": request.id, "order_id": order.id,
+                "status": request.status, "kind": request_kind}
+
+def buyer_reminder_preference(user):
+    _buyer_only(user)
+    with db.S() as s:
+        profile = s.get(db.User, user["id"])
+        if not profile:
+            raise Err(404, "Buyer not found")
+        return bool(profile.buyer_reminders_enabled)
+
+def set_buyer_reminders(user, enabled):
+    _buyer_only(user)
+    with db.S() as s:
+        profile = s.get(db.User, user["id"])
+        if not profile:
+            raise Err(404, "Buyer not found")
+        profile.buyer_reminders_enabled = bool(enabled)
+        LED.append("buyer.reminders_changed", {"enabled": bool(enabled)},
+                   f"buyer:{user['id']}", s=s)
+        s.commit()
+        return {"enabled": bool(profile.buyer_reminders_enabled)}
+
+def leader_buyer_requests(user):
+    _leader_only(user)
+    with db.S() as s:
+        rows = s.scalars(select(db.BuyerRequest).where(
+            db.BuyerRequest.group_id == user["group_id"],
+            db.BuyerRequest.status == "pending",
+        ).order_by(db.BuyerRequest.id.desc()).limit(20))
+        return [{
+            "id": request.id, "kind": request.kind, "order_id": request.order_id,
+            "details": request.details, "created": request.created,
+            "buyer_name": (s.get(db.User, request.buyer_id).name
+                           if s.get(db.User, request.buyer_id) else "Buyer"),
+        } for request in rows]
 
 def buyer_submit_order(user, group_id, details):
     if user["role"] != "buyer": raise Err(403, "Only buyers can place orders")
@@ -1231,13 +1417,51 @@ TASK_LEAD_DAYS = int(os.getenv("TASK_REMIND_DAYS", "1"))          # remind membe
 SAMPLE_NUDGE_MIN = int(os.getenv("SAMPLE_NUDGE_MINUTES", "60"))    # nudge the leader before the officer escalation fires
 PAYOUT_NUDGE_H = int(os.getenv("PAYOUT_NUDGE_HOURS", "24"))
 COOLDOWN_H = int(os.getenv("REMINDER_COOLDOWN_HOURS", "24"))       # the same reminder is not repeated inside this window
+BUYER_DELIVERY_REMINDER_H = int(os.getenv("BUYER_DELIVERY_REMINDER_HOURS", "24"))
 def _once(o, key, now):
     rem = dict(o.data.get("reminders", {}))
     if now - rem.get(key, 0) < COOLDOWN_H * 3600: return False
     rem[key] = now; _set(o, reminders=rem); return True
+
+def _buyer_delivery_reminder_key(order, now):
+    if order.status == "ready_for_delivery":
+        return "ready_for_delivery"
+    if order.status == "dispatched":
+        shipments = (order.data.get("delivery") or {}).get("shipments", [])
+        if shipments and now - float(shipments[-1].get("ts") or now) >= 6 * 3600:
+            return f"dispatched:{shipments[-1].get('i', len(shipments) - 1)}"
+    if order.status == "partially_delivered":
+        shipments = (order.data.get("delivery") or {}).get("shipments", [])
+        signed = shipments[-1].get("signoff") if shipments else None
+        if signed and now - float(signed.get("ts") or now) >= 6 * 3600:
+            return f"partial:{shipments[-1].get('i', len(shipments) - 1)}"
+    due = order.data.get("due_at")
+    if order.status in ("in_production", "settled") and due is not None:
+        if float(due) - now <= BUYER_DELIVERY_REMINDER_H * 3600:
+            return "delivery_due"
+    return None
+
+def _claim_buyer_reminder(s, buyer_id, order_id, key, now):
+    try:
+        with s.begin_nested():
+            s.add(db.BuyerReminder(
+                buyer_id=buyer_id, order_id=order_id, reminder_key=key,
+                attempted_at=now, sent=False,
+            ))
+            s.flush()
+    except IntegrityError:
+        return None
+    return s.scalars(select(db.BuyerReminder).where(
+        db.BuyerReminder.order_id == order_id,
+        db.BuyerReminder.reminder_key == key,
+    )).first()
+
 def run_reminders(now=None):
     """Send every due reminder once per cooldown. Returns counts per type. Idempotent: safe to call every few minutes."""
-    now = time.time() if now is None else now; c = {"task_due": 0, "deadline_risk": 0, "sample_review": 0, "payout_approval": 0}
+    now = time.time() if now is None else now
+    c = {"task_due": 0, "deadline_risk": 0, "sample_review": 0,
+         "payout_approval": 0, "buyer_delivery": 0}
+    buyer_jobs = []
     with db.S() as s:
         for o in s.scalars(select(db.Order).where(db.Order.status.in_(("in_production", "payout_pending")))):
             dl = _days_left(o, now)
@@ -1283,7 +1507,67 @@ def run_reminders(now=None):
                             units=sum(int(line["accepted"]) + int(line.get("pending", 0)) for line in lines),
                             pending=sum(int(line.get("pending", 0)) for line in lines)))
                         c["payout_approval"] += 1
+        buyer_orders_to_check = s.scalars(select(db.Order).where(
+            db.Order.status.in_((
+                "in_production", "settled", "ready_for_delivery",
+                "dispatched", "partially_delivered",
+            ))
+        ))
+        for order in buyer_orders_to_check:
+            buyer = s.get(db.User, order.buyer_id)
+            if not buyer or buyer.role != "buyer" or not buyer.active:
+                continue
+            if not buyer.buyer_reminders_enabled:
+                continue
+            key = _buyer_delivery_reminder_key(order, now)
+            if not key:
+                continue
+            reminder = _claim_buyer_reminder(s, buyer.id, order.id, key, now)
+            if reminder:
+                buyer_jobs.append({
+                    "reminder_id": reminder.id, "phone": buyer.phone,
+                    "language": buyer.preferred_language or buyer.lang or "en",
+                    "order": order.id, "product": (order.data.get("order") or {}).get("product", "Order"),
+                    "ordered": int((order.data.get("order") or {}).get("qty") or 0),
+                    "delivered": int((order.data.get("delivery") or {}).get("delivered") or 0),
+                    "status": order.status,
+                })
         s.commit()
+    for job in buyer_jobs:
+        language = "hi" if job["language"] == "hing" else job["language"]
+        sid = os.getenv(f"TWILIO_BUYER_REMINDER_CONTENT_SID_{language.upper()}", "").strip()
+        labels = i18n.LANGUAGE_CONFIG.get("buyer_status_labels", {})
+        status = labels.get(language, labels.get("en", {})).get(
+            job["status"], labels.get("en", {}).get(job["status"], job["status"])
+        )
+        try:
+            preview = i18n.t(
+                "buyer_delivery_reminder_preview", language,
+                order=job["order"], product=job["product"], status=status,
+                delivered=job["delivered"], ordered=job["ordered"],
+            )
+            if not pay_explainer.preserves_number_sequences(
+                    f"{job['order']} {job['delivered']} {job['ordered']}", preview):
+                raise ValueError("Localized reminder did not preserve its numbers")
+            sent = bool(sid) and notify.send_template(job["phone"], sid, {
+                "1": str(job["order"]), "2": str(job["product"]),
+                "3": status, "4": str(job["delivered"]),
+                "5": str(job["ordered"]),
+            })
+        except (KeyError, TypeError, ValueError):
+            sent = False
+            log.warning("Buyer delivery reminder could not be rendered")
+        if not sid:
+            log.warning("Buyer delivery reminder template SID is not configured")
+        if not sent:
+            log.warning("Buyer delivery reminder delivery failed")
+        else:
+            c["buyer_delivery"] += 1
+        with db.S() as s:
+            reminder = s.get(db.BuyerReminder, job["reminder_id"])
+            if reminder:
+                reminder.sent = sent
+                s.commit()
     return {**c, "escalated": escalate_overdue()}
 
 # ---- escalation (like MaaSakhi's unattended-alert escalation): leader does not act -> mission officer is told, with no names or pay ----

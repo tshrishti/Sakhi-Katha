@@ -123,13 +123,16 @@ def _pay_slip_request(text):
 
 def _buyer(u, t, w, media):
     c = w[0] if w else ""
-    if c == "status": return "\n".join(_fmt(v) for v in svc.my_orders(u)) or "No orders yet."
+    if c == "status": return convo._buyer_status(u, t)
     if c == "accept": v = svc.accept_quote(u, _id(w)); return f"Order #{v['id']} confirmed at Rs {v['quote']}. The group will start soon."
     if c == "received":
         if len(w) < 3 or not w[2].isdigit(): raise svc.Err(422, "Send RECEIVED <order> <pieces that arrived>, e.g. RECEIVED 12 190")
         v = svc.signoff(u, _id(w), w[2], " ".join(t.split()[3:]), "final" in w[3:]); d = v["delivery"]
         return f"Thank you. Order #{v['id']}: {d['delivered']} of {d['ordered']} pieces received. Status: {_st(v)}."
-    if c == "cancel": v = svc.cancel(u, _id(w), " ".join(t.split()[2:])); return f"Order #{v['id']} cancelled."
+    if c == "cancel":
+        return convo._begin_buyer_request(
+            u, auth.norm(u["phone"]), t, "cancel"
+        )
     if c == "rate":
         if len(w) < 3: raise svc.Err(422, "Send RATE <order> <1-5> [comment]")
         result = svc.rate_buyer_group(u, _id(w), w[2], " ".join(t.split()[3:]))
@@ -154,6 +157,39 @@ def _checklist(u, w, t):
 
 def _leader(u, t, w, media):
     c = w[0] if w else ""
+    if c == "buyerrequests":
+        rows = svc.leader_buyer_requests(u)
+        if not rows:
+            return i18n.t("buyer_requests_empty", u["lang"])
+        lines = []
+        for request in rows:
+            details = request["details"] or {}
+            if request["kind"] == "quote_review":
+                reason = i18n.t(
+                    "buyer_quote_review_reason_" +
+                    details.get("review_reason", "cannot_evaluate"),
+                    u["lang"],
+                )
+                summary = i18n.t(
+                    "buyer_request_quote_summary", u["lang"],
+                    product=details.get("product") or "-",
+                    quantity=details.get("qty") or "-",
+                    days=details.get("deadline_days") or "-",
+                    reason=reason,
+                )
+            else:
+                summary = details.get("message") or i18n.t(
+                    "buyer_request_no_details", u["lang"]
+                )
+            lines.append(i18n.t(
+                "buyer_request_queue_line", u["lang"],
+                request=request["id"],
+                buyer=request.get("buyer_name") or "Buyer",
+                request_type=i18n.t("buyer_request_" + request["kind"], u["lang"]),
+                order=request["order_id"] or "-",
+                summary=summary,
+            ))
+        return i18n.t("buyer_requests_header", u["lang"]) + "\n" + "\n".join(lines)
     if c == "join":
         if len(w) != 3 or not w[1].isdigit() or w[2] not in ("1", "2"):
             raise svc.Err(422, "Send JOIN <request number> 1 to approve or 2 to reject")
@@ -482,9 +518,11 @@ def _pending_action(user, phone, text):
             response = i18n.t("talk_requested" if delivered else "talk_unavailable", user["lang"])
             return response + (("\n" + extra) if extra else "")
         if choice == 3:
-            svc.cancel(user, oid, "Cancelled by buyer")
+            response = convo._begin_buyer_request(
+                user, phone, str(oid), "cancel"
+            )
             extra = _pending_remove(user, phone, selected)
-            return i18n.t("order_cancelled", user["lang"], order=oid) + (("\n" + extra) if extra else "")
+            return response + (("\n" + extra) if extra else "")
         return i18n.t("invalid_choice", user["lang"]) + "\n" + i18n.action_text(selected, user["lang"])
     if kind == "task":
         if choice == 1:

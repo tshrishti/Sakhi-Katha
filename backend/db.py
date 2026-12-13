@@ -1,5 +1,5 @@
 import os, time
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, JSON, Numeric, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, JSON, Numeric, select, UniqueConstraint
 from sqlalchemy.orm import declarative_base, sessionmaker
 import engine as E
 
@@ -32,6 +32,7 @@ class User(Base):                      # role: buyer | seller (SHG member) | lea
     active = Column(Boolean, default=True); consent_at = Column(Float); lang = Column(String, default="en")
     preferred_language = Column(String, default="en")
     preferred_group_id = Column(Integer)
+    buyer_reminders_enabled = Column(Boolean, nullable=False, default=True)
     last_active_at = Column(Float)
 
 class Order(Base):
@@ -126,6 +127,29 @@ class BuyerRating(Base):
     stars = Column(Integer, nullable=False); comment = Column(String, default="")
     created = Column(Float, nullable=False)
 
+class BuyerRequest(Base):
+    __tablename__ = "buyer_requests"
+    id = Column(Integer, primary_key=True)
+    buyer_id = Column(Integer, nullable=False, index=True)
+    group_id = Column(Integer, nullable=False, index=True)
+    order_id = Column(Integer, index=True)
+    kind = Column(String, nullable=False)
+    details = Column(JSON, nullable=False)
+    status = Column(String, nullable=False, default="pending")
+    created = Column(Float, nullable=False)
+    resolved_by = Column(Integer)
+    resolved_at = Column(Float)
+
+class BuyerReminder(Base):
+    __tablename__ = "buyer_reminders"
+    __table_args__ = (UniqueConstraint("order_id", "reminder_key", name="uq_buyer_reminder_order_key"),)
+    id = Column(Integer, primary_key=True)
+    buyer_id = Column(Integer, nullable=False, index=True)
+    order_id = Column(Integer, nullable=False, index=True)
+    reminder_key = Column(String, nullable=False)
+    attempted_at = Column(Float, nullable=False)
+    sent = Column(Boolean, nullable=False, default=False)
+
 class MagicLink(Base):
     __tablename__ = "magic_links"
     id = Column(Integer, primary_key=True); phone = Column(String, nullable=False)
@@ -178,11 +202,15 @@ def ensure_columns():
     if "preferred_language" not in user_columns:
         with engine.begin() as c:
             c.execute(text("ALTER TABLE users ADD COLUMN preferred_language VARCHAR"))
+    if "buyer_reminders_enabled" not in user_columns:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE users ADD COLUMN buyer_reminders_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
     with engine.begin() as c:
         c.execute(text(
             "UPDATE users SET preferred_language = COALESCE(NULLIF(lang, ''), 'en') "
             "WHERE preferred_language IS NULL OR preferred_language = ''"
         ))
+        c.execute(text("UPDATE users SET buyer_reminders_enabled = TRUE WHERE buyer_reminders_enabled IS NULL"))
     join_request_columns = {c["name"] for c in inspect(engine).get_columns("join_requests")}
     if "consent_at" not in join_request_columns:
         with engine.begin() as c: c.execute(text("ALTER TABLE join_requests ADD COLUMN consent_at FLOAT"))
