@@ -52,12 +52,12 @@ Phase 2 adds the order-driven SPEC checklist, private buyer reference-photo stor
 
 - Measuring-card ArUco measurement, CIELAB colour comparison and silhouette/shape agents.
 - Reference-photo comparison (the image is displayed next to the sample, but no visual comparison agent exists yet).
-- Consistency repeats/crops, zoom loop and full defect-agent schema validation.
+- A second consistency pass beyond the optional budgeted zoom crops; the current model output validation remains the existing screening schema.
 - A production S3-compatible storage implementation and database-byte fallback.
 - Retention deletion, delete-my-photos requests and group learning consent management.
 - A complete learning calibration and approved threshold pipeline; v1 metrics are descriptive only.
 - Quality certificates and supplier quality profiles.
-- The full evaluation harness and real-photo metrics.
+- Real-photo evaluation results. The new evaluation harness is supplied with synthetic predictions only and is not evidence of real-world accuracy.
 
 These are intentionally left for later phases. Phase 1 uses only local checks and a fail-soft Groq defect check.
 
@@ -69,3 +69,10 @@ These are intentionally left for later phases. Phase 1 uses only local checks an
 - Leader APIs expose learning status, threshold approval, supplier profile and rework-avoided estimates. The dashboard shows sample sizes and suppresses percentages until enough recorded decisions exist.
 - Quality certificates are generated only from recorded order/sample data as a group-recorded quality check; PDF and QR web endpoints carry caveats and never claim authority certification.
 - Member dashboards show only their own coaching tip and private trend. Officer summaries contain only aggregates and `<3` small-group suppression.
+
+## Phase 5 agentic depth and evaluation
+
+- `screening.screen` offers an opt-in crop zoom loop (`QUALITY_AGENTIC_ZOOM=1` or `zoom_enabled=True`). It is disabled by default, hard-capped at three total model invocations/two crops/20 seconds/USD 0.03 estimated cost per sample, and retains the initial answer or downgrades disagreement to `cannot_tell`.
+- `backend/tools/export_quality_dataset.py` requires an operator environment gate, an explicit consent confirmation, per-image consent, a face-blurred flag and an EXIF-free JPEG. It omits person/order/sample IDs and free-text fields. There is no separate auditable group export-consent record yet; see `docs/QUALITY_NEW.md`.
+- `backend/tools/eval_quality.py` reports per-agent/item metrics, leave-one-agent-out ablations, held-out calibration effects, and latency/estimated-cost fields. Its generated 75-record starter is synthetic and has no photographs; no real-photo quality numbers are currently available.
+- See `docs/QUALITY_EVAL.md` for evaluation input and limitations, and `docs/QUALITY_NEW.md` for extension and privacy procedures.
