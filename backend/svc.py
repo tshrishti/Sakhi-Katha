@@ -1,6 +1,7 @@
 """Business rules shared by the REST dashboards and the WhatsApp bot. Every function checks the caller's role and scope."""
-import base64, hashlib, math, os, time
+import base64, hashlib, math, os, re, time
 from datetime import datetime, timezone
+from dataclasses import asdict
 from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
@@ -137,6 +138,35 @@ def _lines(o): return (o.data.get("payout") or {}).get("lines", [])
 def _key(x): return f"{x['member']}:{x['stage']}"
 def _lang(s, uid):
     u = s.get(db.User, uid); return (u.lang if u and u.lang else "en")
+def _size_target_cm(order):
+    """Convert only explicit, numeric buyer dimensions; never infer a product's size."""
+    size = str((order or {}).get("size") or "")
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:x|×|\*)\s*(\d+(?:\.\d+)?)\s*(cm|mm|inches|inch|in|\"|centimet(?:er|re)s?)", size, re.I)
+    if not match:
+        return None
+    a, b = float(match.group(1)), float(match.group(2))
+    unit = match.group(3).lower()
+    factor = 2.54 if unit in ("inches", "inch", "in", '"') else 0.1 if unit == "mm" else 1.0
+    dimensions = sorted((round(a * factor, 1), round(b * factor, 1)), reverse=True)
+    return {"length_cm": dimensions[0], "width_cm": dimensions[1]}
+
+def _colour_target(order):
+    colour = str((order or {}).get("colour") or "").strip()
+    return {"hex": colour} if re.fullmatch(r"#?[0-9a-fA-F]{6}", colour) else None
+
+def _local_quality_agents(photo, order, quality_spec):
+    """Attach transparent local measurements; they never replace screening or leader decisions."""
+    from quality.agents import colour, measure, shape
+    size_target = (quality_spec.size_target_cm if quality_spec else None) or _size_target_cm(order)
+    colour_target = (quality_spec.colour_target if quality_spec else None) or _colour_target(order)
+    outline = (order or {}).get("shape_outline")
+    tolerance = quality_spec.tolerance_pct if quality_spec else float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5"))
+    results = [measure.check(photo, size_target, tolerance)]
+    results.append(colour.check(photo, colour_target, results[0].region,
+                                float(os.getenv("QUALITY_COLOUR_DELTA_E", "8"))))
+    results.append(shape.check(photo, reference=outline))
+    return [asdict(result) for result in results]
+
 def _leader_only(user):
     if user["role"] != "leader": raise Err(403, "Only the group leader can do this")
 def _n_members(o): return len({x["member"] for x in (o.data.get("plan") or {}).get("assignments", [])})
@@ -880,18 +910,43 @@ def submit_sample(user, oid, note="", photo=None):
                                           attempt_no=attempt_no, status="received", created_at=time.time())
         s.add(quality_sample); s.flush()
         qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id, "sample_id": quality_sample.id})
-        if not s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first():
+        quality_spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        if not quality_spec:
             od = o.data.get("order", {})
-            s.add(db.QualitySpec(
+            quality_spec = db.QualitySpec(
                 order_id=oid,
                 checklist=_checklist(o), reference_image_id=o.data.get("quality_reference_image_id"),
+                size_target_cm=_size_target_cm(od),
                 tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+                colour_target=_colour_target(od),
                 approved_by_leader=False,
                 version=1,
-            ))
+            )
+            s.add(quality_spec)
+        size_matters = bool((o.data.get("order") or {}).get("size") or any(
+            "size" in str(item.get("text", "")).lower() for item in _checklist(o)
+        ))
+        measuring_card_tip = False
+        if size_matters:
+            chat_state = s.get(db.ChatState, user["phone"])
+            history = list(chat_state.history or []) if chat_state else []
+            already_taught = any(isinstance(event, dict) and event.get("event") == "quality_measuring_card_taught"
+                                 for event in history)
+            if not already_taught:
+                measuring_card_tip = True
+                if chat_state:
+                    history.append({"event": "quality_measuring_card_taught", "ts": time.time()})
+                    chat_state.history = history
+                    chat_state.updated_at = time.time()
+                else:
+                    s.add(db.ChatState(phone=user["phone"], step="menu", data={},
+                                       history=[{"event": "quality_measuring_card_taught", "ts": time.time()}],
+                                       lang=user.get("lang", "en"), updated_at=time.time()))
         _set(o, quality=qs); _log(s, o, "quality.sample_submitted", user, {"i": len(qs) - 1, "photo": bool(photo)}); s.commit()
         i, stage, checklist = len(qs) - 1, x["stage"], _checklist(o)
     sc = screening.screen(photo, checklist, stage, note)                          # the network call runs with no database session held open
+    local_agents = _local_quality_agents(photo, (o.data.get("order") or {}), quality_spec) if photo else []
+    sc["agents"] = local_agents
     with db.S() as s:
         o = s.get(db.Order, oid); qs = [dict(q) for q in o.data.get("quality", [])]
         qs[i]["screening"] = sc
@@ -911,7 +966,11 @@ def submit_sample(user, oid, note="", photo=None):
         nm = user["name"].lower(); ai = screening.describe(sc)
         if sc["status"] != "retake":
             _tell(s, o.group_id, "leader", f"{user['name']} sent a first {stage} sample for order #{oid}{' with a photo' if photo else ''}.\n{ai}\nSend PASS {oid} {nm} or REWORK {oid} {nm} <pieces> <reason>.")
-    return {"ok": True, "photo": bool(photo), "screening": sc}
+    card_path = "/api/quality/measuring-card.pdf"
+    card_url = os.getenv("PUBLIC_URL", "").rstrip("/") + card_path
+    return {"ok": True, "photo": bool(photo), "screening": sc,
+            "measuring_card_tip": measuring_card_tip,
+            "measuring_card_url": (card_url if os.getenv("PUBLIC_URL") else card_path) if measuring_card_tip else None}
 
 def rescreen(user, oid, i):
     """Leader asks for the AI check again (e.g. it was unavailable the first time). Only on a sample still waiting for her decision."""
@@ -920,7 +979,11 @@ def rescreen(user, oid, i):
         o = _order(s, oid, user); _need(o, "in_production"); qs = o.data.get("quality", [])
         if not 0 <= i < len(qs) or qs[i]["status"] != "pending": raise Err(404, "No sample waiting for review with that number")
         photo, stage, note, checklist = qs[i].get("photo"), qs[i]["stage"], qs[i].get("note", ""), _checklist(o)
+        quality_spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        order_data = o.data.get("order") or {}
     sc = screening.screen(photo, checklist, stage, note)
+    if photo:
+        sc["agents"] = _local_quality_agents(photo, order_data, quality_spec)
     with db.S() as s:
         o = _order(s, oid, user); qs = [dict(q) for q in o.data.get("quality", [])]; qs[i]["screening"] = sc; _set(o, quality=qs)
         _log(s, o, "quality.ai_screened", user, {"i": i, "status": sc["status"], "flagged": sc.get("flagged", 0), "rerun": True}); s.commit(); return _view(s, o, user)

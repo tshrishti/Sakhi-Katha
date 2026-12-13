@@ -292,12 +292,26 @@ function memberSample(orderId) {
       canvas.height = Math.round(image.height * scale);
       canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
       const note = prompt('Add a short note (optional).') || '';
-      act(`/seller/orders/${orderId}/sample`, 'POST', {note, photo: canvas.toDataURL('image/jpeg', 0.7)}, loadMember);
+      sendMemberSample(orderId, note, canvas.toDataURL('image/jpeg', 0.7));
     };
     image.onerror = () => toast('That file is not a readable photo.', 1);
     image.src = URL.createObjectURL(file);
   };
   fileInput.click();
+}
+
+async function sendMemberSample(orderId, note, photo) {
+  try {
+    const result = await api(`/seller/orders/${orderId}/sample`, 'POST', {note, photo});
+    if (result.measuring_card_tip) {
+      toast(`For the size check, print this card, place it beside the piece, and take a photo from above: ${result.measuring_card_url}`);
+    } else {
+      toast('Sample sent to your leader.');
+    }
+    await loadMember();
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 async function loadMember() {

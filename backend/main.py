@@ -76,6 +76,17 @@ def readyz():                                                 # readiness: datab
 def public():                                                  # only what the landing page needs to point people at the WhatsApp number
     return {"whatsapp": os.getenv("TWILIO_WHATSAPP_NUMBER", "whatsapp:+14155238886").replace("whatsapp:", ""), "join": os.getenv("SANDBOX_JOIN_PHRASE", "")}
 
+@app.get("/api/quality/measuring-card.pdf")
+def quality_measuring_card():
+    try:
+        from quality.measuring_card import printable_pdf
+        pdf = printable_pdf()
+    except Exception:
+        log.exception("measuring card PDF could not be generated")
+        raise HTTPException(503, "The measuring card is temporarily unavailable")
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="sakhi-measuring-card.pdf"'})
+
 @app.get("/app/go", include_in_schema=False)
 def magic_link_page():
     return FileResponse(pathlib.Path(__file__).parent.parent / "frontend" / "app" / "go.html",
