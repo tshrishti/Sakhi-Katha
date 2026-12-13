@@ -203,7 +203,7 @@ def test_sample_review_photo_privacy_and_one_pending_at_a_time(world):
     assert "passed" in chat("leader", "PASS 1 lakshmi") and orders(world)[0]["quality"][0]["status"] == "passed"
     assert "(photo)" in chat("m2", "", PIXEL)
     q = orders(world)[0]["quality"][-1]; assert q["has_photo"] and "photo" not in q
-    assert world.login(LEADER).get(f"/api/leader/orders/1/quality/{q['i']}/photo").headers["content-type"] == "image/png"
+    assert world.login(LEADER).get(f"/api/leader/orders/1/quality/{q['i']}/photo").headers["content-type"] == "image/jpeg"
     assert world.login("+919000000101").get("/api/leader/orders/1/quality/0/photo").status_code == 403    # members cannot pull evidence
     b = orders(world, "buyer")[0]; assert "price" not in b and "quality" not in b
 

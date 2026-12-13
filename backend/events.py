@@ -10,6 +10,8 @@ _LABELS = {
     "production.started": "Production started",
     "progress.reported": "Pieces reported",
     "quality.sample_submitted": "Sample submitted",
+    "quality.ai_screened": "AI sample pre-check completed",
+    "quality.checklist_set": "Quality checklist updated",
     "quality.decided": "Sample decision recorded",
     "payout.proposed": "Payout proposed",
     "payout.approved": "Payout approval recorded",

@@ -2,10 +2,10 @@ import envload  # noqa: F401  (loads .env before anything reads the environment)
 import asyncio, base64, contextlib, csv, hmac, io, json, logging, os, pathlib, threading, time
 from xml.sax.saxutils import escape
 from sqlalchemy import func, select
-from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-import auth, bootstrap, bot, db, events, media as mediafetch, svc, voice
+import auth, bootstrap, bot, db, events, media as mediafetch, notify, svc, voice
 
 log = logging.getLogger("sakhi")
 DEV = auth.DEV
@@ -374,15 +374,21 @@ def _twilio_ok(request, form):
     from twilio.request_validator import RequestValidator
     return RequestValidator(tok).validate(os.getenv("PUBLIC_URL", "") + "/whatsapp", dict(form), request.headers.get("X-Twilio-Signature", ""))
 @app.post("/whatsapp")
-async def whatsapp(request: Request):
+async def whatsapp(request: Request, background_tasks: BackgroundTasks):
     form = await request.form()
     if not _twilio_ok(request, form): return Response("forbidden", status_code=403)
     frm, text, sid, media, failed = form.get("From", ""), form.get("Body", ""), form.get("MessageSid"), None, None
     if int(form.get("NumMedia", 0) or 0):
         url, ctype = form.get("MediaUrl0"), form.get("MediaContentType0", "")
         if ctype.startswith("image/"):                                              # a sample photo, or an order written by hand
-            small, big = await mediafetch.fetch_image_pair(url, ctype)
-            media = {"kind": "image", "photo": small, "photo_hi": big or small, "url": url, "ctype": ctype}
+            async def process_photo():
+                small, big = await mediafetch.fetch_image_pair(url, ctype)
+                image_media = {"kind": "image", "photo": small, "photo_hi": big or small, "url": url, "ctype": ctype}
+                result = bot.handle(frm, text, sid, image_media)
+                if result:
+                    notify.send(frm.replace("whatsapp:", ""), result)
+            background_tasks.add_task(process_photo)
+            return Response("<Response><Message>✅ Photo received. Checking it now.</Message></Response>", media_type="application/xml")
         elif ctype == "application/pdf":                                            # an order document
             pdf = await mediafetch.fetch_pdf_text(url)
             media = {"kind": "pdf", "text": pdf, "url": url, "ctype": ctype}
