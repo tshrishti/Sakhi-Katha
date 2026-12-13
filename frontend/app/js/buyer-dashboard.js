@@ -121,6 +121,7 @@ function renderBuyerNewOrder() {
       <label class="field">Delivery address<input id="buyer-address" maxlength="300"></label>
     </div>
     <label class="field">Specifications<textarea id="buyer-specs" maxlength="1000" placeholder="Size, packaging, or other requirements"></textarea></label>
+    <label class="field">Reference photo (optional)<input id="buyer-reference-photo" type="file" accept="image/jpeg,image/png,image/webp"><span class="muted">A clear photo of the item you want made. The group leader can view it with the sample.</span></label>
     <button onclick="buyerPlaceOrder()">Send order</button>
   </section>`;
 }
@@ -188,6 +189,12 @@ async function buyerChooseGroup(id) {
 }
 
 async function buyerPlaceOrder() {
+  const photoFile = document.getElementById('buyer-reference-photo').files[0];
+  let reference_photo = '';
+  if (photoFile) {
+    try { reference_photo = await buyerPrepareReferencePhoto(photoFile); }
+    catch (error) { toast(error.message, 1); return; }
+  }
   const details = {
     group_id:Number(document.getElementById('buyer-order-group').value),
     product:document.getElementById('buyer-product').value,
@@ -196,10 +203,32 @@ async function buyerPlaceOrder() {
     deadline_days:document.getElementById('buyer-days').value,
     colour:document.getElementById('buyer-colour').value,
     delivery_address:document.getElementById('buyer-address').value,
-    specifications:document.getElementById('buyer-specs').value
+    specifications:document.getElementById('buyer-specs').value,
+    reference_photo
   };
   try { const order = await api('/buyer/orders/form', 'POST', details); toast(`Order #${order.id} sent to ${order.group}`); location.hash = '#orders'; await loadBuyer(); }
   catch (error) { toast(error.message, 1); }
+}
+
+function buyerPrepareReferencePhoto(file) {
+  if (!file.type.startsWith('image/')) return Promise.reject(new Error('Choose an image file.'));
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      const scale = Math.min(1, 1280 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL('image/jpeg', 0.82);
+      if (data.length > 2000000) reject(new Error('That photo is still too large. Choose a smaller image.'));
+      else resolve(data);
+    };
+    image.onerror = () => { URL.revokeObjectURL(url); reject(new Error('That file is not a readable photo.')); };
+    image.src = url;
+  });
 }
 
 async function buyerRepeatLast() {

@@ -7,14 +7,9 @@ import json, os, re, time
 import httpx
 from quality.intake import prepare
 from quality.photo_qa import check as photo_qa
+from quality.spec import build_checklist as _build_spec_checklist
 
 MAX_ITEMS, MAX_LEN = 12, 140
-GENERIC = [  # always checked, whatever the buyer wrote
-    "Stitching is straight, even and tight (no skipped or loose stitches)",
-    "No loose threads, frayed edges or open seams",
-    "No stains, marks, holes or tears",
-    "Colour is even across the piece",
-]
 
 def _clean_text(x): return re.sub(r"\s+", " ", str(x or "")).strip()[:MAX_LEN]
 
@@ -28,15 +23,8 @@ def normalise_checklist(items):
     return [{"id": f"c{i}", "text": t} for i, t in enumerate(out[:MAX_ITEMS], 1)]
 
 def build_checklist(order):
-    """Buyer-specification checklist from the structured order (deterministic, no LLM): what the buyer asked for first, then the basics."""
-    o, items = order or {}, []
-    if o.get("product"): items.append(f"Looks like the ordered product: {o['product']}")
-    if o.get("size"): items.append(f"Size matches the order: {o['size']}")
-    if o.get("colour"): items.append(f"Colour matches the order: {o['colour']}")
-    for part in re.split(r"[;,\n]+", str(o.get("specs") or "")):
-        if _clean_text(part): items.append(f"Meets the buyer's specification: {_clean_text(part)}")
-    if o.get("packaging"): items.append(f"Packaging as requested: {o['packaging']}")
-    return normalise_checklist(items + GENERIC)
+    """Public compatibility wrapper for the order-driven SPEC checklist."""
+    return _build_spec_checklist(order)
 
 def confidence_level(x):
     """The model's 0-1 number (or word) -> high / medium / low. Anything unparseable is 'low': we never over-state certainty."""

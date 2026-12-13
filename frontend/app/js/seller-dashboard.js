@@ -141,7 +141,9 @@ function renderMemberTasks() {
       <p>Rate: ${memberMoney(task.rate)} per piece · Expected pay: ${memberMoney(task.expected_pay)}</p>
       <p><b>Why you got this task:</b> ${esc(task.why)}</p>
       ${task.checklist?.length ? `<details><summary>What a good piece looks like</summary><ul>${task.checklist.map(item => `<li>${esc(item)}</li>`).join('')}</ul></details>` : ''}
-      ${task.quality?.reason ? `<p class="warn">Leader's reason: ${esc(task.quality.reason)} · ${task.quality.rework || 0} piece(s) need rework</p>` : ''}
+      ${task.quality?.status === 'retake' ? `<p class="warn">Please send a new sample photo${task.quality.reason ? `: ${esc(task.quality.reason)}` : '.'}</p>` : ''}
+      ${task.quality?.status !== 'retake' && task.quality?.reason ? `<p class="warn">Leader's reason: ${esc(task.quality.reason)} · ${task.quality.rework || 0} piece(s) need rework</p>` : ''}
+      ${task.quality?.note ? `<p>Leader's note: ${esc(task.quality.note)}</p>` : ''}
       <div class="row">      ${['planned','in_production'].includes(task.status) && !task.accepted ? `<button onclick="memberAction(${task.order_id},'accept')">✓ Accept</button>` : ''}
         ${task.status === 'planned' && task.accepted ? '<span class="muted">You accepted this task.</span>' : ''}
       ${task.status === 'in_production' ? `<button data-member-report data-order="${task.order_id}" data-remaining="${task.units-task.done}" data-stage="${esc(task.stage)}">＋ Report pieces</button><button class="secondary" onclick="memberSample(${task.order_id})">📷 Send sample photo</button>` : ''}

@@ -1,5 +1,6 @@
 """Business rules shared by the REST dashboards and the WhatsApp bot. Every function checks the caller's role and scope."""
-import hashlib, math, os, time
+import base64, hashlib, math, os, time
+from datetime import datetime, timezone
 from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
@@ -125,7 +126,8 @@ def _view(s, o, user):
                                   "note": payments[-1]["note"]} if payments else {"status": "not_recorded"},
                 "rating": {"stars": rating.stars, "comment": rating.comment} if rating else None}
     q = [{**{k: x[k] for k in x if k != "photo"}, "has_photo": bool(x.get("photo"))} for x in d.get("quality", [])]
-    return {**v, "rate_card": {k: (d.get("rate_card") or ratecards.default_card(defaults.DEFAULT_PRODUCT)).get(k) for k in ("product", "version", "source")}, "price": d.get("price"), "plan": d.get("plan"), "payout": d.get("payout"), "approvals": d.get("approvals"),
+    return {**v, "quality_reference_photo": bool(d.get("quality_reference_image_id")),
+            "rate_card": {k: (d.get("rate_card") or ratecards.default_card(defaults.DEFAULT_PRODUCT)).get(k) for k in ("product", "version", "source")}, "price": d.get("price"), "plan": d.get("plan"), "payout": d.get("payout"), "approvals": d.get("approvals"),
             "disputes": d.get("disputes", []), "declined": d.get("declined", []), "decline_details": d.get("decline_details", []), "quality": q, "progress": pg, "risk": d.get("risk"),
             "checklist": _checklist(o)}
 def _checklist(o):
@@ -449,7 +451,16 @@ def buyer_submit_order(user, group_id, details):
              "colour": str(details.get("colour") or "")[:80],
              "specifications": str(details.get("specifications") or "")[:1000],
              "delivery_address": str(details.get("delivery_address") or "")[:300]}
-    response = submit_order(user, group_id, "", {"order": order, "unclear": []})
+    reference_photo = details.get("reference_photo")
+    if reference_photo is not None and not isinstance(reference_photo, str):
+        raise Err(422, "Choose a valid reference photo")
+    if isinstance(reference_photo, str) and len(reference_photo) > 16_500_000:
+        raise Err(422, "Reference photo is too large; choose a smaller image")
+    if reference_photo and reference_photo.split(",", 1)[0].split(";", 1)[0] not in (
+        "data:image/jpeg", "data:image/png", "data:image/webp"
+    ):
+        raise Err(422, "Choose a JPEG, PNG or WebP reference photo")
+    response = submit_order(user, group_id, "", {"order": order, "unclear": [], "reference_photo": reference_photo})
     if user.get("id"):
         with db.S() as s:
             buyer = s.get(db.User, user["id"])
@@ -476,13 +487,38 @@ def submit_order(user, group_id, text, pre=None):
     with db.S() as s:
         g = s.get(db.Group, group_id)
         if not g: raise Err(404, "Group not found")
-        data = {"order": od, "unclear": ex["unclear"], "declined": [], "disputes": [], "checklist": screening.build_checklist(od)}
+        checklist = screening.build_checklist(od)
+        data = {"order": od, "unclear": ex["unclear"], "declined": [], "disputes": [], "checklist": checklist}
         if pre and pre.get("evidence"): data["evidence"] = pre["evidence"]           # original text / transcript / photo / PDF text the order was read from
         if user["role"] == "leader": data["on_behalf"] = True                          # the leader placed it for a buyer (named in the order)
         o = db.Order(group_id=g.id, buyer_id=user["id"], status="submitted", created=time.time(), data=data)
         data["product_key"] = defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
         data["rate_card"] = ratecards.active(s, g.id, data["product_key"])
-        s.add(o); s.flush(); _log(s, o, "order.submitted", user, {**od, "rate_card": {"product": data["rate_card"]["product"], "version": data["rate_card"]["version"]}}); s.commit()
+        s.add(o); s.flush()
+        reference_image_id = None
+        reference_photo = (pre or {}).get("reference_photo")
+        if reference_photo:
+            prepared = prepare(reference_photo)
+            if not prepared:
+                raise Err(422, "That reference photo could not be opened; choose a JPEG, PNG or WebP image")
+            storage_key = hashlib.sha256(f"{o.id}:reference:{prepared['sha256']}".encode()).hexdigest()
+            key = QualityStorage().put(storage_key, prepared["mime"], prepared["bytes"])
+            image = db.QualityImage(
+                sha256=storage_key, mime=prepared["mime"], width=prepared["width"], height=prepared["height"],
+                bytes=len(prepared["bytes"]), storage_key=key, exif_stripped=prepared["exif_stripped"],
+                faces_blurred=prepared["faces_blurred"], uploaded_by=user["id"], order_id=o.id,
+                created_at=time.time(), retention_until=time.time() + int(os.getenv("QUALITY_PHOTO_RETENTION_DAYS", "60")) * 86400,
+                consent_ok=False,
+            )
+            s.add(image); s.flush()
+            reference_image_id = image.id
+            _set(o, quality_reference_image_id=reference_image_id)
+        s.add(db.QualitySpec(
+            order_id=o.id, checklist=checklist,
+            tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+            reference_image_id=reference_image_id, approved_by_leader=False, version=1,
+        ))
+        _log(s, o, "order.submitted", user, {**od, "rate_card": {"product": data["rate_card"]["product"], "version": data["rate_card"]["version"]}}); s.commit()
         if user["role"] != "leader":
             leaders = s.scalars(select(db.User).where(
                 db.User.group_id == g.id, db.User.role == "leader", db.User.active == True
@@ -662,7 +698,7 @@ def tasks(user):
                                 "quantity": o.data["order"]["qty"], "due_at": o.data.get("due_at"),
                                 "days_left": _days_left(o), "journey": journey,
                                 "quality": next(({"status": q["status"], "status_label": i18n.status_label(q["status"], lang), "reason": q.get("reason", ""),
-                                                  "rework": q.get("rework", 0), "ts": q.get("ts")}
+                                                  "rework": q.get("rework", 0), "note": q.get("leader_note", ""), "ts": q.get("ts")}
                                                  for q in reversed(o.data.get("quality", []))
                                                  if q.get("member") == user["id"] and q.get("stage") == x["stage"]), None),
                                 "checklist": [c["text"] for c in _checklist(o)] if o.status == "in_production" else []})
@@ -840,14 +876,15 @@ def submit_sample(user, oid, note="", photo=None):
         else:
             image_id = None
         attempt_no = sum(1 for q in qs if q["member"] == user["id"]) + 1
-        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id})
-        s.add(db.QualitySample(order_id=oid, member_id=user["id"], stage=x["stage"], image_id=image_id,
-                               attempt_no=attempt_no, status="received", created_at=time.time()))
+        quality_sample = db.QualitySample(order_id=oid, member_id=user["id"], stage=x["stage"], image_id=image_id,
+                                          attempt_no=attempt_no, status="received", created_at=time.time())
+        s.add(quality_sample); s.flush()
+        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id, "sample_id": quality_sample.id})
         if not s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first():
             od = o.data.get("order", {})
             s.add(db.QualitySpec(
                 order_id=oid,
-                checklist=_checklist(o),
+                checklist=_checklist(o), reference_image_id=o.data.get("quality_reference_image_id"),
                 tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
                 approved_by_leader=False,
                 version=1,
@@ -860,14 +897,11 @@ def submit_sample(user, oid, note="", photo=None):
         qs[i]["screening"] = sc
         if sc["status"] == "retake":
             qs[i]["status"] = "retake"
+            qs[i]["reason"] = sc.get("summary", "Please send a clearer sample photo.")
         _set(o, quality=qs)
         _log(s, o, "quality.ai_screened", {"role": "system", "id": "ai"}, {"i": i, "status": sc["status"], "flagged": sc.get("flagged", 0), "model": sc["model"],
              "flags": [{"id": f["id"], "confidence": f["confidence"]} for f in screening.flags(sc)]}); s.commit()
-        quality_sample = s.scalars(select(db.QualitySample).where(
-            db.QualitySample.order_id == oid,
-            db.QualitySample.member_id == user["id"],
-            db.QualitySample.status == "received",
-        ).order_by(db.QualitySample.id.desc())).first()
+        quality_sample = s.get(db.QualitySample, qs[i].get("sample_id"))
         if quality_sample:
             quality_sample.status = "retake" if sc["status"] == "retake" else "checked"
             quality_sample.ai_result = sc
@@ -904,9 +938,20 @@ def set_checklist(user, oid, items):
     with db.S() as s:
         o = _order(s, oid, user)
         if o.status in POST_PAY + ("blocked", "cancelled"): raise Err(409, "This order is already settled")
-        _set(o, checklist=cl); _log(s, o, "quality.checklist_set", user, {"criteria": len(cl)}); s.commit(); return cl
+        _set(o, checklist=cl)
+        spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        if spec:
+            spec.checklist = cl
+            spec.approved_by_leader = True
+            spec.version = (spec.version or 1) + 1
+        else:
+            s.add(db.QualitySpec(
+                order_id=oid, checklist=cl, tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+                reference_image_id=o.data.get("quality_reference_image_id"), approved_by_leader=True, version=1,
+            ))
+        _log(s, o, "quality.checklist_set", user, {"criteria": len(cl)}); s.commit(); return cl
 
-def review_sample(user, oid, who, decision, rework=0, reason=""):
+def review_sample(user, oid, who, decision, rework=0, reason="", item_verdicts=None, note=""):
     _leader_only(user)
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "in_production")
@@ -921,12 +966,15 @@ def review_sample(user, oid, who, decision, rework=0, reason=""):
             except Exception: raise Err(422, f"Say how many pieces need rework (1 to {units}), e.g. REWORK {o.id} {q['name'].lower()} 4 stitching loose")
             q.update(status="rework", rework=n, reason=str(reason or "see leader")[:200]); rw[f"{q['member']}:{q['stage']}"] = n
         q.update(decided_by=user["id"], decided_ts=time.time())
+        if note:
+            q["leader_note"] = str(note)[:200]
         sc = q.get("screening") or {}; q["ai_flagged"] = sc.get("flagged", 0); _set(o, quality=qs, rework=rw)               # kept so the leader's decision can be compared with the AI's flags later
-        quality_sample = s.scalars(select(db.QualitySample).where(
-            db.QualitySample.order_id == oid,
-            db.QualitySample.member_id == q["member"],
-            db.QualitySample.status == "received",
-        ).order_by(db.QualitySample.id.desc())).first()
+        quality_sample = s.get(db.QualitySample, q.get("sample_id"))
+        if not quality_sample:
+            quality_sample = s.scalars(select(db.QualitySample).where(
+                db.QualitySample.order_id == oid, db.QualitySample.member_id == q["member"],
+                db.QualitySample.status.in_(("received", "checked")),
+            ).order_by(db.QualitySample.id.desc())).first()
         if quality_sample:
             quality_sample.status = "decided"
             quality_sample.decision = "pass" if decision == "pass" else "rework"
@@ -935,21 +983,57 @@ def review_sample(user, oid, who, decision, rework=0, reason=""):
             quality_sample.reason_text = str(reason or "")[:200] or None
             quality_sample.decided_by = user["id"]
             quality_sample.decided_at = time.time()
-            for item in sc.get("items", []):
+            ai_items = {item.get("id"): item for item in sc.get("items", [])}
+            supplied = {}
+            for verdict in item_verdicts or []:
+                if not isinstance(verdict, dict) or verdict.get("verdict") not in ("ok", "defect"):
+                    continue
+                supplied[str(verdict.get("item") or verdict.get("id") or "")] = verdict["verdict"]
+            for criterion in _checklist(o):
+                item = ai_items.get(criterion["id"], {})
                 ai_status = "ok" if item.get("result") == "met" else "defect" if item.get("result") == "possible_defect" else "unsure"
+                confidence = {"high": 0.9, "medium": 0.65, "low": 0.3}.get(item.get("confidence"))
+                human_verdict = supplied.get(criterion["id"], "ok" if decision == "pass" else "defect")
                 s.add(db.QualityLabel(
                     sample_id=quality_sample.id,
-                    item=str(item.get("id", "")),
+                    item=criterion["id"],
                     ai_status=ai_status,
-                    ai_confidence=None,
-                    human_verdict="ok" if decision == "pass" else "defect",
-                    reason_code=str(reason or "")[:80] or None,
+                    ai_confidence=confidence,
+                    human_verdict=human_verdict,
+                    reason_code=str((next((v.get("reason_code") for v in item_verdicts or []
+                                           if isinstance(v, dict) and (v.get("item") or v.get("id")) == criterion["id"]), None)
+                                    or reason or ""))[:80] or None,
                     created_at=time.time(),
                 ))
         _log(s, o, "quality.decided", user, {"i": q["i"], "member": q["member"], "decision": q["status"], "rework": q.get("rework", 0),
-             "ai_status": sc.get("status", "none"), "ai_flagged": sc.get("flagged", 0)}); s.commit()
+             "ai_status": sc.get("status", "none"), "ai_flagged": sc.get("flagged", 0),
+             "item_labels": len(_checklist(o))}); s.commit()
         m = s.get(db.User, q["member"])
         notify.send(m.phone, i18n.t("q_pass", m.lang, o=o.id) if decision == "pass" else i18n.t("q_rework", m.lang, o=o.id, n=q["rework"], why=q["reason"]))
+        return _view(s, o, user)
+
+def request_retake(user, oid, i, reason=""):
+    """Ask the member for another sample; this never decides quality or changes payment."""
+    _leader_only(user)
+    with db.S() as s:
+        o = _order(s, oid, user); _need(o, "in_production")
+        qs = [dict(q) for q in o.data.get("quality", [])]
+        if not 0 <= i < len(qs) or qs[i].get("status") != "pending":
+            raise Err(404, "No sample waiting for a retake request with that number")
+        q = qs[i]
+        q["status"] = "retake"
+        q["reason"] = str(reason or "Please send a clearer photo of the sample.")[:200]
+        q["retake_requested_at"] = time.time()
+        _set(o, quality=qs)
+        sample = s.get(db.QualitySample, q.get("sample_id"))
+        if sample:
+            sample.status = "retake"
+            sample.reason_text = q["reason"]
+        _log(s, o, "quality.retake_requested", user, {"i": i, "member": q["member"]})
+        member = s.get(db.User, q["member"])
+        if member:
+            notify.send(member.phone, i18n.t("q_retake", member.lang, o=oid))
+        s.commit()
         return _view(s, o, user)
 
 def photo(user, oid, i):
@@ -959,6 +1043,70 @@ def photo(user, oid, i):
         q = (o.data.get("quality") or [])
         if not 0 <= i < len(q) or not q[i].get("photo"): raise Err(404, "No photo")
         return q[i]["photo"]
+
+def reference_photo(user, oid):
+    _leader_only(user)
+    with db.S() as s:
+        o = _order(s, oid, user)
+        image_id = o.data.get("quality_reference_image_id")
+        image = s.get(db.QualityImage, image_id) if image_id else None
+        if not image:
+            raise Err(404, "No buyer reference photo")
+        raw = QualityStorage().get(image.storage_key)
+        if not raw:
+            raise Err(404, "Reference photo is no longer available")
+        return "data:" + image.mime + ";base64," + base64.b64encode(raw).decode()
+
+def quality_metrics(user):
+    """Small, transparent leader metrics. Percentages are suppressed below 20 samples."""
+    _leader_only(user)
+    with db.S() as s:
+        order_ids = list(s.scalars(select(db.Order.id).where(db.Order.group_id == user["group_id"])))
+        samples = list(s.scalars(select(db.QualitySample).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        labels = list(s.scalars(select(db.QualityLabel).join(
+            db.QualitySample, db.QualityLabel.sample_id == db.QualitySample.id
+        ).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        specs = list(s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id.in_(order_ids)))) if order_ids else []
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    first_samples = {}
+    for sample in samples:
+        if sample.attempt_no != 1:
+            continue
+        key = (sample.order_id, sample.member_id, sample.stage)
+        first_samples[key] = sample
+    first_decisions = [sample for sample in first_samples.values() if sample.decision in ("pass", "rework")]
+    passed = sum(sample.decision == "pass" for sample in first_decisions)
+    compared = [label for label in labels if label.ai_status in ("ok", "defect")]
+    agreement_sample_size = len({label.sample_id for label in compared})
+    matches = sum(label.ai_status == label.human_verdict for label in compared)
+    retakes = sum(sample.status == "retake" for sample in samples)
+    monthly_sample_ids = {label.sample_id for label in labels if label.created_at and label.created_at >= month_start}
+    recent_labels = [label for label in labels if label.created_at and label.created_at >= month_start and label.human_verdict == "defect"]
+    sample_by_id = {sample.id: sample for sample in samples}
+    spec_by_order = {spec.order_id: spec for spec in specs}
+    defect_counts = {}
+    for label in recent_labels:
+        sample = sample_by_id.get(label.sample_id)
+        spec = spec_by_order.get(sample.order_id) if sample else None
+        criterion = next((item for item in (spec.checklist or []) if item.get("id") == label.item), {}) if spec else {}
+        name = criterion.get("text") or label.item
+        defect_counts[name] = defect_counts.get(name, 0) + 1
+    enough = len(samples) >= 20
+    enough_agreement = agreement_sample_size >= 20
+    enough_month = len(monthly_sample_ids) >= 20
+    def metric(value, n, enough_data):
+        return {"value": round(value, 1) if enough_data and value is not None else None,
+                "sample_size": n, "display": f"{round(value, 1)}%" if enough_data and value is not None else "not enough data yet"}
+    return {
+        "first_pass_rate": metric(passed * 100 / len(first_decisions) if first_decisions else None, len(first_decisions), len(first_decisions) >= 20),
+        "ai_leader_agreement": metric(matches * 100 / len(compared) if compared else None, agreement_sample_size, enough_agreement),
+        "retake_rate": metric(retakes * 100 / len(samples) if samples else None, len(samples), enough),
+        "top_defect_types": ([{"item": item, "count": count} for item, count in sorted(defect_counts.items(), key=lambda row: (-row[1], row[0]))[:3]]
+                             if enough_month else []),
+        "top_defect_sample_size": len(monthly_sample_ids),
+        "sample_size": len(samples),
+        "notice": "AI suggestions can be wrong. You decide.",
+    }
 
 def _risk_calc(s, o, dl):
     a = (o.data.get("plan") or {}).get("assignments", [])

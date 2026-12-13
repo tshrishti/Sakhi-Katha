@@ -13,6 +13,7 @@ _LABELS = {
     "quality.ai_screened": "AI sample pre-check completed",
     "quality.checklist_set": "Quality checklist updated",
     "quality.decided": "Sample decision recorded",
+    "quality.retake_requested": "Sample photo retake requested",
     "payout.proposed": "Payout proposed",
     "payout.approved": "Payout approval recorded",
     "payout.settled": "Payout approved",
