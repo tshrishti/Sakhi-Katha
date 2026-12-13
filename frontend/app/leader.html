@@ -229,10 +229,18 @@ function renderQuality(){
  $('#tab-panel').innerHTML=`<section class="card"><h2>Quality insights</h2>
  <p>First-pass rate: ${metric('first_pass_rate')}</p><p>AI–leader agreement: ${metric('ai_leader_agreement')}</p><p>Retake rate: ${metric('retake_rate')}</p>
  <p><b>Top defect types this month</b> (n=${Number(metrics?.top_defect_sample_size||0)}): ${(metrics?.top_defect_types||[]).map(x=>`${esc(x.item)} (${Number(x.count)})`).join(', ')||(Number(metrics?.top_defect_sample_size||0)>=20?'No defects recorded this month':'not enough data yet')}</p>
+ <section class="card"><h3>Learning and thresholds</h3>
+ ${(metrics?.threshold_proposals||[]).length?(metrics.threshold_proposals.map(p=>`<p><b>${esc(p.item||'Item')}</b>: ${p.threshold==null?'not enough data yet':`proposal ${Number(p.threshold).toFixed(2)}`} (n=${Number(p.sample_size||0)}) ${p.threshold==null?'':`<button class="secondary" onclick="approveQualityThreshold('${esc(p.item||'')}')">Approve threshold</button>`}</p>`).join('')):'<p class="muted">Not enough labels for a threshold proposal.</p>'}
+ <p class="muted">${metrics?.calibration&&Object.keys(metrics.calibration).length?'Calibration: per-item reliability is shown only after the configured minimum labels.':'Calibration starts after enough leader labels.'}</p>
+ <button class="secondary" onclick="act('/leader/quality/shadow','POST',{},load)">Create shadow candidate</button>
+ <span class="muted">Shadow runs are stored and never decide work.</span>
+ </section>
+ <p><a href="/api/leader/quality/supplier-profile" target="_blank" rel="noopener">View supplier quality profile</a> · <a href="/api/leader/quality/rework-avoided" target="_blank" rel="noopener">View rework avoided estimate</a></p>
  <p class="muted">${esc(metrics?.notice||'AI suggestions can be wrong. You decide.')}</p><p><a href="/api/quality/measuring-card.pdf" target="_blank" rel="noopener">Download printable measuring card</a></p></section>
  <section class="card"><h2>Sample reviews</h2><p class="muted">AI pre-checks are suggestions only. You make every quality decision.</p>
  ${orders.length?orders.map(o=>`<section class="card"><h3>Order #${o.id} · ${esc(o.order.product||o.product||'Order')}</h3>
  ${o.quality_reference_photo?`<p>Buyer reference photo:</p><img alt="Buyer reference photo for order ${o.id}" src="/api/leader/orders/${o.id}/quality/reference/photo" style="max-width:320px;max-height:320px">`:''}
+ ${['dispatched','partially_delivered','settled','closed','ready_for_delivery'].includes(o.status)?`<p><a class="btn secondary" href="/api/leader/orders/${o.id}/quality/certificate.pdf" target="_blank" rel="noopener">Download quality certificate PDF</a> <a class="btn secondary" href="/api/quality/certificates/${o.id}" target="_blank" rel="noopener">Open QR web record</a></p>`:''}
  ${(o.quality||[]).map((q,i)=>`<article class="card"><p><b>${esc(q.name)}</b> · ${esc(q.stage)} · ${chip(q.status)} ${q.has_photo?`<a href="/api/leader/orders/${o.id}/quality/${i}/photo" target="_blank" rel="noopener">View sample photo</a>`:'No sample photo'}${q.reason?`<p>Reason: ${esc(q.reason)}</p>`:''}</p>
  ${q.has_photo&&o.quality_reference_photo?`<div class="row"><img alt="Sample photo" src="/api/leader/orders/${o.id}/quality/${i}/photo" style="max-width:320px;max-height:320px"><img alt="Buyer reference photo" src="/api/leader/orders/${o.id}/quality/reference/photo" style="max-width:320px;max-height:320px"></div>`:''}
  ${q.screening?`<p>AI suggestion, you decide: ${esc(q.screening.summary||q.screening.status)}</p>`:''}
@@ -408,6 +416,9 @@ function reviewQuality(id,index,member,decision){
  const note=$(`#quality-note-${id}-${index}`)?.value||'';
  qualityMetricsData=null;
  act('/leader/orders/'+id+'/quality','POST',{member,decision,rework:reworkCount,reason,note,item_verdicts},load);
+}
+function approveQualityThreshold(item){
+ act('/leader/quality/thresholds/approve','POST',{item},load);
 }
 function requestQualityRetake(id,index){
  const reason=prompt('What should the member change for the new photo?','Please show the whole sample clearly.');
