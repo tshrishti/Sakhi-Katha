@@ -568,8 +568,11 @@ def _step_work_pieces(u, phone, st, t, w, media):
 
 def _step_work_sample(u, phone, st, t, w, media):
     if not media or media.get("kind") != "image": return "Please send a photo of your finished piece."
-    oid = st["data"]["oid"]; svc.submit_sample(u, oid, (t or "")[:200], media.get("photo")); _clear(phone)
-    return i18n.t("sample_ok", u["lang"], o=oid, photo=" (photo)") + " Send MENU for more options."
+    oid = st["data"]["oid"]; result = svc.submit_sample(u, oid, (t or "")[:200], media.get("photo")); _clear(phone)
+    sc = result.get("screening") or {}
+    if sc.get("status") == "retake":
+        return "✅ Photo received.\nPlease send the photo again. " + sc.get("summary", "It is not clear enough.") + " " + sc.get("tip", "") + "\nSend 9 for the menu."
+    return i18n.t("sample_ok", u["lang"], o=oid, photo=" (photo)") + " The leader will make the final check. Send 9 for the menu."
 
 def _step_work_issue(u, phone, st, t, w, media):
     if not (t or "").strip(): return "Please describe the problem in words or a voice note."

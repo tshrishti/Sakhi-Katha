@@ -5,6 +5,8 @@ It never passes or fails a sample and it never touches money: the leader reads t
 If the model is unavailable, or its answer is malformed, the sample simply goes to the leader without flags and says so."""
 import json, os, re, time
 import httpx
+from quality.intake import prepare
+from quality.photo_qa import check as photo_qa
 
 MAX_ITEMS, MAX_LEN = 12, 140
 GENERIC = [  # always checked, whatever the buyer wrote
@@ -91,6 +93,12 @@ def screen(photo, checklist, stage="", note=""):
     """-> screening record. Always returns a record; never raises, never blocks the sample."""
     base = {"advisory": True, "ts": time.time(), "checklist": checklist, "model": os.getenv("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct")}
     if not photo: return {**base, "status": "no_photo", "items": [], "flagged": 0, "summary": "No photo was sent, so there is nothing for the AI to check."}
+    prepared = prepare(photo)
+    if prepared and prepared["width"] >= 320 and prepared["height"] >= 320:
+        qa = photo_qa(prepared)
+        if qa["retake"]:
+            return {**base, "status": "retake", "items": [], "flagged": 0, "summary": qa["reason"], "tip": qa["tip"]}
+        photo = prepared["data_url"]
     if not os.getenv("GROQ_API_KEY"): return {**base, "status": "unavailable", "items": [], "flagged": 0, "summary": "AI screening is not switched on. Please check the sample yourself."}
     try: res = validate(_vision(photo, _prompt(checklist, stage, note)), checklist)
     except Exception: return {**base, "status": "unavailable", "items": [], "flagged": 0, "summary": "The AI check could not be completed. Please check the sample yourself."}

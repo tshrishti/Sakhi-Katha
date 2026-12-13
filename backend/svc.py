@@ -4,6 +4,8 @@ from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
+from quality.intake import prepare
+from quality.storage import QualityStorage
 
 LED = db.DBLedger()
 QUORUM = int(os.getenv("PAYOUT_MEMBER_QUORUM", "2"))   # members who must approve besides the leader
@@ -821,18 +823,61 @@ def submit_sample(user, oid, note="", photo=None):
         qs = list(o.data.get("quality", []))
         if any(q["member"] == user["id"] and q["status"] == "pending" for q in qs): raise Err(409, "Your last sample is still waiting for the leader")
         photo = photo if isinstance(photo, str) and photo.split(";")[0] in ("data:image/jpeg", "data:image/png", "data:image/webp") and len(photo) <= 250_000 else None
-        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time()})
+        prepared = prepare(photo) if photo else None
+        if prepared:
+            key = QualityStorage().put(prepared["sha256"], prepared["mime"], prepared["bytes"])
+            attempt_no = sum(1 for q in qs if q["member"] == user["id"]) + 1
+            image = db.QualityImage(
+                sha256=f"{oid}:{user['id']}:{x['stage']}:{attempt_no}:{prepared['sha256']}", mime=prepared["mime"], width=prepared["width"], height=prepared["height"],
+                bytes=len(prepared["bytes"]), storage_key=key, exif_stripped=prepared["exif_stripped"],
+                faces_blurred=prepared["faces_blurred"], uploaded_by=user["id"], order_id=oid,
+                created_at=time.time(), retention_until=time.time() + int(os.getenv("QUALITY_PHOTO_RETENTION_DAYS", "60")) * 86400,
+                consent_ok=bool((o.data.get("quality_consent") or {}).get("group")),
+            )
+            s.add(image); s.flush()
+            image_id = image.id
+            photo = prepared["data_url"]
+        else:
+            image_id = None
+        attempt_no = sum(1 for q in qs if q["member"] == user["id"]) + 1
+        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id})
+        s.add(db.QualitySample(order_id=oid, member_id=user["id"], stage=x["stage"], image_id=image_id,
+                               attempt_no=attempt_no, status="received", created_at=time.time()))
+        if not s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first():
+            od = o.data.get("order", {})
+            s.add(db.QualitySpec(
+                order_id=oid,
+                checklist=_checklist(o),
+                tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+                approved_by_leader=False,
+                version=1,
+            ))
         _set(o, quality=qs); _log(s, o, "quality.sample_submitted", user, {"i": len(qs) - 1, "photo": bool(photo)}); s.commit()
         i, stage, checklist = len(qs) - 1, x["stage"], _checklist(o)
     sc = screening.screen(photo, checklist, stage, note)                          # the network call runs with no database session held open
     with db.S() as s:
         o = s.get(db.Order, oid); qs = [dict(q) for q in o.data.get("quality", [])]
-        qs[i]["screening"] = sc; _set(o, quality=qs)
+        qs[i]["screening"] = sc
+        if sc["status"] == "retake":
+            qs[i]["status"] = "retake"
+        _set(o, quality=qs)
         _log(s, o, "quality.ai_screened", {"role": "system", "id": "ai"}, {"i": i, "status": sc["status"], "flagged": sc.get("flagged", 0), "model": sc["model"],
              "flags": [{"id": f["id"], "confidence": f["confidence"]} for f in screening.flags(sc)]}); s.commit()
+        quality_sample = s.scalars(select(db.QualitySample).where(
+            db.QualitySample.order_id == oid,
+            db.QualitySample.member_id == user["id"],
+            db.QualitySample.status == "received",
+        ).order_by(db.QualitySample.id.desc())).first()
+        if quality_sample:
+            quality_sample.status = "retake" if sc["status"] == "retake" else "checked"
+            quality_sample.ai_result = sc
+            quality_sample.agent_versions = {"screening": sc.get("model", ""), "prompt": "phase1-v1"}
+            quality_sample.checked_at = time.time()
+            s.commit()
         nm = user["name"].lower(); ai = screening.describe(sc)
-        _tell(s, o.group_id, "leader", f"{user['name']} sent a first {stage} sample for order #{oid}{' with a photo' if photo else ''}.\n{ai}\nSend PASS {oid} {nm} or REWORK {oid} {nm} <pieces> <reason>.")
-    return {"ok": True, "photo": bool(photo)}
+        if sc["status"] != "retake":
+            _tell(s, o.group_id, "leader", f"{user['name']} sent a first {stage} sample for order #{oid}{' with a photo' if photo else ''}.\n{ai}\nSend PASS {oid} {nm} or REWORK {oid} {nm} <pieces> <reason>.")
+    return {"ok": True, "photo": bool(photo), "screening": sc}
 
 def rescreen(user, oid, i):
     """Leader asks for the AI check again (e.g. it was unavailable the first time). Only on a sample still waiting for her decision."""
@@ -877,6 +922,30 @@ def review_sample(user, oid, who, decision, rework=0, reason=""):
             q.update(status="rework", rework=n, reason=str(reason or "see leader")[:200]); rw[f"{q['member']}:{q['stage']}"] = n
         q.update(decided_by=user["id"], decided_ts=time.time())
         sc = q.get("screening") or {}; q["ai_flagged"] = sc.get("flagged", 0); _set(o, quality=qs, rework=rw)               # kept so the leader's decision can be compared with the AI's flags later
+        quality_sample = s.scalars(select(db.QualitySample).where(
+            db.QualitySample.order_id == oid,
+            db.QualitySample.member_id == q["member"],
+            db.QualitySample.status == "received",
+        ).order_by(db.QualitySample.id.desc())).first()
+        if quality_sample:
+            quality_sample.status = "decided"
+            quality_sample.decision = "pass" if decision == "pass" else "rework"
+            quality_sample.rework_pieces = q.get("rework", 0)
+            quality_sample.reason_code = str(reason or "")[:80] or None
+            quality_sample.reason_text = str(reason or "")[:200] or None
+            quality_sample.decided_by = user["id"]
+            quality_sample.decided_at = time.time()
+            for item in sc.get("items", []):
+                ai_status = "ok" if item.get("result") == "met" else "defect" if item.get("result") == "possible_defect" else "unsure"
+                s.add(db.QualityLabel(
+                    sample_id=quality_sample.id,
+                    item=str(item.get("id", "")),
+                    ai_status=ai_status,
+                    ai_confidence=None,
+                    human_verdict="ok" if decision == "pass" else "defect",
+                    reason_code=str(reason or "")[:80] or None,
+                    created_at=time.time(),
+                ))
         _log(s, o, "quality.decided", user, {"i": q["i"], "member": q["member"], "decision": q["status"], "rework": q.get("rework", 0),
              "ai_status": sc.get("status", "none"), "ai_flagged": sc.get("flagged", 0)}); s.commit()
         m = s.get(db.User, q["member"])
