@@ -133,6 +133,7 @@ function renderMemberTasks() {
   const filtered = memberData.tasks.filter(task => taskMatchesFilter(task, taskFilter));
   document.getElementById('member-panel').innerHTML = `<section class="card">
     <div class="dashboard-heading"><div><h2>My tasks</h2><p class="muted">Only your tasks and your own pay are shown here.</p></div></div>
+    <p><b>My quality trend:</b> ${memberData.quality_trend?.sample_size >= 20 ? `${esc(memberData.quality_trend.first_pass_rate)}% first-pass (n=${memberData.quality_trend.sample_size})` : 'not enough data yet'}</p>
     <div class="member-filters" role="group" aria-label="Filter tasks">${options.map(([key, label]) => `<button class="secondary" aria-pressed="${taskFilter === key}" onclick="taskFilter='${key}';renderMemberTasks()">${label}</button>`).join('')}</div>
     <div class="order-list">${filtered.length ? filtered.map(task => `<article class="card" data-order-id="${task.order_id}">
       <div class="dashboard-heading"><div><h3>Order #${task.order_id} · ${esc(task.product)} × ${task.quantity}</h3>
@@ -141,7 +142,10 @@ function renderMemberTasks() {
       <p>Rate: ${memberMoney(task.rate)} per piece · Expected pay: ${memberMoney(task.expected_pay)}</p>
       <p><b>Why you got this task:</b> ${esc(task.why)}</p>
       ${task.checklist?.length ? `<details><summary>What a good piece looks like</summary><ul>${task.checklist.map(item => `<li>${esc(item)}</li>`).join('')}</ul></details>` : ''}
-      ${task.quality?.reason ? `<p class="warn">Leader's reason: ${esc(task.quality.reason)} · ${task.quality.rework || 0} piece(s) need rework</p>` : ''}
+      ${task.quality?.status === 'retake' ? `<p class="warn">Please send a new sample photo${task.quality.reason ? `: ${esc(task.quality.reason)}` : '.'}</p>` : ''}
+      ${task.quality?.status !== 'retake' && task.quality?.reason ? `<p class="warn">Leader's reason: ${esc(task.quality.reason)} · ${task.quality.rework || 0} piece(s) need rework</p>` : ''}
+      ${task.quality?.note ? `<p>Leader's note: ${esc(task.quality.note)}</p>` : ''}
+      ${task.quality?.coaching_tip ? `<p><b>Coaching tip:</b> ${esc(task.quality.coaching_tip)}</p>` : ''}
       <div class="row">      ${['planned','in_production'].includes(task.status) && !task.accepted ? `<button onclick="memberAction(${task.order_id},'accept')">✓ Accept</button>` : ''}
         ${task.status === 'planned' && task.accepted ? '<span class="muted">You accepted this task.</span>' : ''}
       ${task.status === 'in_production' ? `<button data-member-report data-order="${task.order_id}" data-remaining="${task.units-task.done}" data-stage="${esc(task.stage)}">＋ Report pieces</button><button class="secondary" onclick="memberSample(${task.order_id})">📷 Send sample photo</button>` : ''}
@@ -290,12 +294,26 @@ function memberSample(orderId) {
       canvas.height = Math.round(image.height * scale);
       canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
       const note = prompt('Add a short note (optional).') || '';
-      act(`/seller/orders/${orderId}/sample`, 'POST', {note, photo: canvas.toDataURL('image/jpeg', 0.7)}, loadMember);
+      sendMemberSample(orderId, note, canvas.toDataURL('image/jpeg', 0.7));
     };
     image.onerror = () => toast('That file is not a readable photo.', 1);
     image.src = URL.createObjectURL(file);
   };
   fileInput.click();
+}
+
+async function sendMemberSample(orderId, note, photo) {
+  try {
+    const result = await api(`/seller/orders/${orderId}/sample`, 'POST', {note, photo});
+    if (result.measuring_card_tip) {
+      toast(`For the size check, print this card, place it beside the piece, and take a photo from above: ${result.measuring_card_url}`);
+    } else {
+      toast('Sample sent to your leader.');
+    }
+    await loadMember();
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 async function loadMember() {

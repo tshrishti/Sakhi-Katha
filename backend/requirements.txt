@@ -8,5 +8,5 @@ twilio>=9.0
 pillow>=10
 python-dotenv>=1.0
 pypdf>=4.0
-opencv-python-headless>=4.10
+opencv-contrib-python-headless>=4.10
 numpy>=1.26

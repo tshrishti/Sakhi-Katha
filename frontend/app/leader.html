@@ -2,13 +2,36 @@
 <script src="common.js?v=phase3"></script><script src="js/tabs.js?v=phase3"></script><script src="js/live.js?v=phase3"></script><script>
 const RES={possible_defect:'Possible defect',met:'Looks OK',cannot_tell:'Cannot tell from photo'};
 const fitResults=Object.create(null);
+const qualityEvidence=(q,oid,i)=>{
+ const agents=q.screening?.agents||[];
+ if(!agents.length)return '';
+ const boxes=agents.filter(x=>Array.isArray(x.region)&&x.region.length===4&&x.region.every(v=>Number.isFinite(Number(v)))).map(x=>{
+  const [x0,y0,w,h]=x.region.map(v=>Math.max(0,Math.min(1,Number(v))));
+  return `<span aria-label="${esc(x.item)} marked region" style="position:absolute;left:${x0*100}%;top:${y0*100}%;width:${w*100}%;height:${h*100}%;box-sizing:border-box;border:3px solid ${x.status==='attention'?'#c44':'#16835d'};pointer-events:none"></span>`;
+ }).join('');
+ const rows=agents.map(x=>{
+  const values=x.measured&&Object.keys(x.measured).length?`<small class="muted">Measured: ${Object.entries(x.measured).map(([k,v])=>`${esc(k.replace(/_/g,' '))} ${esc(v)}`).join(' · ')}</small>`:'';
+  return `<li><b>${esc(x.item)}</b> · ${esc(x.status)} · ${Math.round(Number(x.confidence||0)*100)}% confidence<br>${esc(x.note||'')}${values?`<br>${values}`:''}</li>`;
+ }).join('');
+ return `<section class="ai"><b>Local measurements</b><ul>${rows}</ul>${q.has_photo?`<div style="position:relative;display:inline-block;max-width:480px;line-height:0"><img src="/api/leader/orders/${oid}/quality/${i}/photo" alt="Sample with measured regions" style="display:block;width:100%;height:auto">${boxes}</div>`:''}</section>`;
+};
 const ai=(q,oid,i)=>{const s=q.screening;if(!s)return '';
  const head='<div class="ai"><b>AI pre-check</b> <span class="muted">(suggestion only. You decide.)</span>';
- if(s.status!=='ok')return head+`<p class="${s.status==='unavailable'?'warn':''}">${esc(s.summary)} ${q.status==='pending'&&s.status==='unavailable'?`<button onclick="act('/leader/orders/${oid}/quality/${i}/rescreen','POST',{},load)">Try again</button>`:''}</p></div>`;
+ if(s.status!=='ok')return head+`<p class="${s.status==='unavailable'?'warn':''}">${esc(s.summary)} ${q.status==='pending'&&s.status==='unavailable'?`<button onclick="act('/leader/orders/${oid}/quality/${i}/rescreen','POST',{},load)">Try again</button>`:''}</p></div>`+qualityEvidence(q,oid,i);
  const f=s.items.filter(x=>x.result==='possible_defect'),u=s.items.filter(x=>x.result==='cannot_tell');
  return head+(s.summary?`<p class="muted">${esc(s.summary)}</p>`:'')+(f.length?`<p class="bad">${f.length} possible problem(s) to verify on the piece:</p><ul>${f.sort((a,b)=>'high medium low'.indexOf(a.confidence)-'high medium low'.indexOf(b.confidence)).map(x=>`<li><span class="conf ${esc(x.confidence)}">${esc(x.confidence)} confidence</span> <b>${esc(x.criterion)}</b><br><span class="muted">${esc(x.note)}</span></li>`).join('')}</ul>`:'<p>No problems spotted in the photo. The AI can miss things.</p>')
   +(u.length?`<p class="muted">${u.length} point(s) could not be judged from the photo: ${u.map(x=>esc(x.criterion)).join('; ')}</p>`:'')
-  +`<details><summary class="muted">All ${s.items.length} checks</summary><table>${s.items.map(x=>`<tr><td>${esc(x.criterion)}</td><td>${RES[x.result]}</td><td>${esc(x.confidence)}</td></tr>`).join('')}</table></details></div>`};
+  +`<details><summary class="muted">All ${s.items.length} checks</summary><table>${s.items.map(x=>`<tr><td>${esc(x.criterion)}</td><td>${RES[x.result]}</td><td>${esc(x.confidence)}</td></tr>`).join('')}</table></details></div>`+qualityEvidence(q,oid,i)};
+function qualityReviewItems(o,q,index){
+ const aiItems=new Map((q.screening?.items||[]).map(item=>[item.id,item]));
+ const checklist=o.checklist?.length?o.checklist:(q.screening?.items||[]);
+ return checklist.map(check=>{
+  const item=aiItems.get(check.id);
+  const result=item?.result;
+  const selected=result==='met'?'ok':result==='possible_defect'?'defect':'';
+  return `<label class="field">${esc(check.text||item?.criterion||check.id)}<span class="muted">${item?`AI: ${esc(RES[result]||result)} · ${esc(item.confidence||'not scored')}${item.note?` · ${esc(item.note)}`:''}`:'AI: not available; please judge this item'}</span><select data-quality-item="${esc(check.id)}" data-order="${o.id}" data-sample="${index}"><option value="" ${selected?'':'selected'}>Choose verdict</option><option value="ok" ${selected==='ok'?'selected':''}>Looks OK</option><option value="defect" ${selected==='defect'?'selected':''}>Defect / needs attention</option></select></label>`;
+ }).join('');
+}
 const checklist=o=>`<details class="cl"><summary>Buyer's quality checklist (${(o.checklist||[]).length})</summary><p class="muted">The AI checks sample photos against this list. One point per line. Add anything the buyer told you, remove what does not apply.</p>
  <textarea id="cl${o.id}">${(o.checklist||[]).map(c=>esc(c.text)).join('\n')}</textarea><button onclick="saveCl(${o.id})">Save checklist</button></details>`;
 function fitCheckMarkup(o){
@@ -45,7 +68,7 @@ const card=o=>{const p=o.price,pl=o.plan,po=o.payout;let a='';
  ${fitCheckMarkup(o)}
  ${p?`<p class="${p.loss_making?'bad':''}">Floor Rs ${esc(p.per_unit.floor)}/pc. At the offer, women earn Rs ${esc(p.effective_hourly_at_offer)}/hr vs target Rs ${esc(p.target_hourly)}/hr (${esc(p.pay_gap_pct)}% less). Quote: Rs ${esc(o.quote)}</p>`:''}
  ${pl&&o.status==='planned'?`<table>${pl.assignments.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.stage)} x${x.units}</td><td>Rs ${esc(x.expected_pay)}</td><td>${(o.task_accepted||[]).includes(x.member)?'<span class="ok">accepted</span>':'<span class="muted">not yet accepted</span>'}</td><td class="muted">${esc(x.why)}</td></tr>`).join('')}</table>${pl.issues.length?`<p class="warn">Risk: ${pl.issues.map(esc).join('; ')}</p>`:''}${(pl.options||[]).length?`<div class="warn"><b>Not feasible as ordered. Options:</b><ul>${pl.options.map(x=>`<li>${esc(x.label)}</li>`).join('')}</ul><span class="muted">Agree one with the buyer, then re-quote or replan.</span></div>`:''}`:''}${a}${['accepted','planned','in_production'].includes(o.status)?checklist(o):''}</div>`};
-let overviewData=null, teamData=[], rateCardsData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
+let overviewData=null, teamData=[], rateCardsData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
 const healthRule='Late: due date passed. Blocked: delivery is blocked. At risk: deadline check projects a shortfall. Waiting: leader action is needed. Stale: no report for 24 hours. On track: none of these.';
 function ensureShell(){
  if($('#leader-dashboard'))return;
@@ -201,8 +224,32 @@ function renderTeam(){
 }
 function renderQuality(){
  const orders=overviewData.orders.filter(o=>(o.quality||[]).length);
- $('#tab-panel').innerHTML=`<section class="card"><h2>Sample reviews</h2><p class="muted">AI pre-checks are suggestions only. You make every quality decision.</p>
- ${orders.length?orders.map(o=>`<section class="card"><h3>Order #${o.id} · ${esc(o.order.product||o.product||'Order')}</h3>${(o.quality||[]).map((q,i)=>`<article class="decision-row"><span><b>${esc(q.name)}</b> · ${esc(q.stage)} · ${chip(q.status)} ${q.has_photo?`<a href="/api/leader/orders/${o.id}/quality/${i}/photo" target="_blank" rel="noopener">View photo</a>`:'No photo'}${q.reason?`<p>Rework reason: ${esc(q.reason)}</p>`:''}${q.screening?`<p>AI suggestion, you decide: ${esc(q.screening.summary||q.screening.status)}</p>`:''}</span>${q.status==='pending'?`<span><button onclick="act('/leader/orders/${o.id}/quality','POST',{member:${Number(q.member)},decision:'pass'},load)">Pass</button> <button class="red" onclick="rework(${o.id},${Number(q.member)})">Rework</button>${q.screening&&q.screening.status==='unavailable'?` <button class="secondary" onclick="act('/leader/orders/${o.id}/quality/${i}/rescreen','POST',{},load)">Try AI check again</button>`:''}</span>`:''}</article>`).join('')}</section>`).join(''):'<p class="muted">No samples have been submitted.</p>'}</section>`;
+ const metrics=qualityMetricsData;
+ const metric=(key)=>{const item=metrics?.[key];return item?`${esc(item.display)} <span class="muted">(n=${Number(item.sample_size)})</span>`:'Loading…';};
+ $('#tab-panel').innerHTML=`<section class="card"><h2>Quality insights</h2>
+ <p>First-pass rate: ${metric('first_pass_rate')}</p><p>AI–leader agreement: ${metric('ai_leader_agreement')}</p><p>Retake rate: ${metric('retake_rate')}</p>
+ <p><b>Top defect types this month</b> (n=${Number(metrics?.top_defect_sample_size||0)}): ${(metrics?.top_defect_types||[]).map(x=>`${esc(x.item)} (${Number(x.count)})`).join(', ')||(Number(metrics?.top_defect_sample_size||0)>=20?'No defects recorded this month':'not enough data yet')}</p>
+ <section class="card"><h3>Learning and thresholds</h3>
+ ${(metrics?.threshold_proposals||[]).length?(metrics.threshold_proposals.map(p=>`<p><b>${esc(p.item||'Item')}</b>: ${p.threshold==null?'not enough data yet':`proposal ${Number(p.threshold).toFixed(2)}`} (n=${Number(p.sample_size||0)}) ${p.threshold==null?'':`<button class="secondary" onclick="approveQualityThreshold('${esc(p.item||'')}')">Approve threshold</button>`}</p>`).join('')):'<p class="muted">Not enough labels for a threshold proposal.</p>'}
+ <p class="muted">${metrics?.calibration&&Object.keys(metrics.calibration).length?'Calibration: per-item reliability is shown only after the configured minimum labels.':'Calibration starts after enough leader labels.'}</p>
+ <button class="secondary" onclick="act('/leader/quality/shadow','POST',{},load)">Create shadow candidate</button>
+ <span class="muted">Shadow runs are stored and never decide work.</span>
+ </section>
+ <p><a href="/api/leader/quality/supplier-profile" target="_blank" rel="noopener">View supplier quality profile</a> · <a href="/api/leader/quality/rework-avoided" target="_blank" rel="noopener">View rework avoided estimate</a></p>
+ <p class="muted">${esc(metrics?.notice||'AI suggestions can be wrong. You decide.')}</p><p><a href="/api/quality/measuring-card.pdf" target="_blank" rel="noopener">Download printable measuring card</a></p></section>
+ <section class="card"><h2>Sample reviews</h2><p class="muted">AI pre-checks are suggestions only. You make every quality decision.</p>
+ ${orders.length?orders.map(o=>`<section class="card"><h3>Order #${o.id} · ${esc(o.order.product||o.product||'Order')}</h3>
+ ${o.quality_reference_photo?`<p>Buyer reference photo:</p><img alt="Buyer reference photo for order ${o.id}" src="/api/leader/orders/${o.id}/quality/reference/photo" style="max-width:320px;max-height:320px">`:''}
+ ${['dispatched','partially_delivered','settled','closed','ready_for_delivery'].includes(o.status)?`<p><a class="btn secondary" href="/api/leader/orders/${o.id}/quality/certificate.pdf" target="_blank" rel="noopener">Download quality certificate PDF</a> <a class="btn secondary" href="/api/quality/certificates/${o.id}" target="_blank" rel="noopener">Open QR web record</a></p>`:''}
+ ${(o.quality||[]).map((q,i)=>`<article class="card"><p><b>${esc(q.name)}</b> · ${esc(q.stage)} · ${chip(q.status)} ${q.has_photo?`<a href="/api/leader/orders/${o.id}/quality/${i}/photo" target="_blank" rel="noopener">View sample photo</a>`:'No sample photo'}${q.reason?`<p>Reason: ${esc(q.reason)}</p>`:''}</p>
+ ${q.has_photo&&o.quality_reference_photo?`<div class="row"><img alt="Sample photo" src="/api/leader/orders/${o.id}/quality/${i}/photo" style="max-width:320px;max-height:320px"><img alt="Buyer reference photo" src="/api/leader/orders/${o.id}/quality/reference/photo" style="max-width:320px;max-height:320px"></div>`:''}
+ ${q.screening?`<p>AI suggestion, you decide: ${esc(q.screening.summary||q.screening.status)}</p>`:''}
+ ${q.status==='pending'?`<div class="quality-item-verdicts"><h4>Checklist · confirm or override each item</h4>${qualityReviewItems(o,q,i)}
+ <label class="field">Optional note for the member<textarea id="quality-note-${o.id}-${i}" maxlength="200"></textarea></label>
+ <button onclick="reviewQuality(${o.id},${i},${Number(q.member)},'pass')">Pass</button> <button class="red" onclick="reviewQuality(${o.id},${i},${Number(q.member)},'rework')">Rework</button>
+ <button class="secondary" onclick="requestQualityRetake(${o.id},${i})">Ask member to retake</button>
+ ${q.screening&&q.screening.status==='unavailable'?` <button class="secondary" onclick="act('/leader/orders/${o.id}/quality/${i}/rescreen','POST',{},load)">Try AI check again</button>`:''}</div>`:''}</article>`).join('')}</section>`).join(''):'<p class="muted">No samples have been submitted.</p>'}</section>`;
+ if(!qualityMetricsData&&!qualityMetricsLoading){qualityMetricsLoading=true;api('/leader/quality/metrics').then(data=>{qualityMetricsData=data;if(SakhiTabs.current().tab==='quality')renderQuality();}).catch(error=>toast(error.message,1)).finally(()=>{qualityMetricsLoading=false;});}
 }
 function renderDelivery(){
  const orders=overviewData.orders.filter(o=>['settled','ready_for_delivery','dispatched','partially_delivered','blocked','closed'].includes(o.status));
@@ -304,6 +351,7 @@ async function recordBuyerPayment(id){
 function closeDrawer(navigate=true){const el=$('#order-drawer');if(el)el.remove();if(navigate&&SakhiTabs.current().item)location.hash='#orders';}
 async function refreshLive(batch){
  if(batch.some(x=>x.type==='resync'||x.type==='poll')){await load();return;}
+ if(batch.some(x=>x.type&&x.type.startsWith('quality.')))qualityMetricsData=null;
  const ids=[...new Set(batch.filter(x=>x.order_id!=null).map(x=>Number(x.order_id)).filter(Number.isInteger))];
  if(ids.some(id=>!overviewData.orders.some(o=>o.id===id))){await load();return;}
  try{
@@ -357,6 +405,27 @@ function cancelO(id){if(confirm('Cancel this order? Only possible before work st
 function dphoto(id){const f=document.createElement('input');f.type='file';f.accept='image/*';f.onchange=()=>{const file=f.files[0];if(!file)return;const img=new Image();img.onload=()=>{const k=Math.min(1,640/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=Math.round(img.width*k);c.height=Math.round(img.height*k);c.getContext('2d').drawImage(img,0,0,c.width,c.height);act('/leader/orders/'+id+'/delivery-photo','POST',{photo:c.toDataURL('image/jpeg',.7)},load)};img.onerror=()=>toast('That file is not a photo',1);img.src=URL.createObjectURL(file)};f.click()}
 function saveCl(id){act('/leader/orders/'+id+'/checklist','PUT',{items:$('#cl'+id).value.split('\n')},load)}
 function rework(id,n){const k=prompt('How many pieces need rework?');if(k)act('/leader/orders/'+id+'/quality','POST',{member:Number(n),decision:'rework',rework:+k,reason:prompt('Reason')||''},load)}
+function reviewQuality(id,index,member,decision){
+ let reworkCount=0,reason='';
+ if(decision==='rework'){
+  const count=prompt('How many pieces need rework?');if(count===null)return;
+  reworkCount=Number(count);if(!Number.isInteger(reworkCount)||reworkCount<1){toast('Enter a positive number of pieces.',1);return;}
+  reason=prompt('Main reason for rework?')||'';
+ }
+ const item_verdicts=[...document.querySelectorAll(`select[data-order="${id}"][data-sample="${index}"]`)].map(select=>({item:select.dataset.qualityItem,verdict:select.value}));
+ const note=$(`#quality-note-${id}-${index}`)?.value||'';
+ qualityMetricsData=null;
+ act('/leader/orders/'+id+'/quality','POST',{member,decision,rework:reworkCount,reason,note,item_verdicts},load);
+}
+function approveQualityThreshold(item){
+ act('/leader/quality/thresholds/approve','POST',{item},load);
+}
+function requestQualityRetake(id,index){
+ const reason=prompt('What should the member change for the new photo?','Please show the whole sample clearly.');
+ if(reason===null)return;
+ qualityMetricsData=null;
+ act(`/leader/orders/${id}/quality/${index}/retake`,'POST',{reason},load);
+}
 function risk(id){const d=prompt('Days left to the deadline?');if(d!==null)act('/leader/orders/'+id+'/risk','POST',{days_left:d},load)}
 async function checkFit(id){try{fitResults[id]=await api('/leader/orders/'+Number(id)+'/review');await showDrawer(Number(id));}catch(error){toast(error.message,1)}}
 function addM(){act('/leader/members','POST',{name:$('#n').value,phone:$('#p').value,skills:$('#s').value.split(',').map(x=>x.trim()).filter(Boolean),capacity:+$('#k').value},load)}

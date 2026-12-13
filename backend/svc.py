@@ -1,11 +1,14 @@
 """Business rules shared by the REST dashboards and the WhatsApp bot. Every function checks the caller's role and scope."""
-import hashlib, math, os, time
+import base64, hashlib, math, os, re, time
+from datetime import datetime, timezone
+from dataclasses import asdict
 from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
 from quality.intake import prepare
 from quality.storage import QualityStorage
+from quality import learning as quality_learning
 
 LED = db.DBLedger()
 QUORUM = int(os.getenv("PAYOUT_MEMBER_QUORUM", "2"))   # members who must approve besides the leader
@@ -125,7 +128,8 @@ def _view(s, o, user):
                                   "note": payments[-1]["note"]} if payments else {"status": "not_recorded"},
                 "rating": {"stars": rating.stars, "comment": rating.comment} if rating else None}
     q = [{**{k: x[k] for k in x if k != "photo"}, "has_photo": bool(x.get("photo"))} for x in d.get("quality", [])]
-    return {**v, "rate_card": {k: (d.get("rate_card") or ratecards.default_card(defaults.DEFAULT_PRODUCT)).get(k) for k in ("product", "version", "source")}, "price": d.get("price"), "plan": d.get("plan"), "payout": d.get("payout"), "approvals": d.get("approvals"),
+    return {**v, "quality_reference_photo": bool(d.get("quality_reference_image_id")),
+            "rate_card": {k: (d.get("rate_card") or ratecards.default_card(defaults.DEFAULT_PRODUCT)).get(k) for k in ("product", "version", "source")}, "price": d.get("price"), "plan": d.get("plan"), "payout": d.get("payout"), "approvals": d.get("approvals"),
             "disputes": d.get("disputes", []), "declined": d.get("declined", []), "decline_details": d.get("decline_details", []), "quality": q, "progress": pg, "risk": d.get("risk"),
             "checklist": _checklist(o)}
 def _checklist(o):
@@ -135,6 +139,35 @@ def _lines(o): return (o.data.get("payout") or {}).get("lines", [])
 def _key(x): return f"{x['member']}:{x['stage']}"
 def _lang(s, uid):
     u = s.get(db.User, uid); return (u.lang if u and u.lang else "en")
+def _size_target_cm(order):
+    """Convert only explicit, numeric buyer dimensions; never infer a product's size."""
+    size = str((order or {}).get("size") or "")
+    match = re.search(r"(\d+(?:\.\d+)?)\s*(?:x|×|\*)\s*(\d+(?:\.\d+)?)\s*(cm|mm|inches|inch|in|\"|centimet(?:er|re)s?)", size, re.I)
+    if not match:
+        return None
+    a, b = float(match.group(1)), float(match.group(2))
+    unit = match.group(3).lower()
+    factor = 2.54 if unit in ("inches", "inch", "in", '"') else 0.1 if unit == "mm" else 1.0
+    dimensions = sorted((round(a * factor, 1), round(b * factor, 1)), reverse=True)
+    return {"length_cm": dimensions[0], "width_cm": dimensions[1]}
+
+def _colour_target(order):
+    colour = str((order or {}).get("colour") or "").strip()
+    return {"hex": colour} if re.fullmatch(r"#?[0-9a-fA-F]{6}", colour) else None
+
+def _local_quality_agents(photo, order, quality_spec):
+    """Attach transparent local measurements; they never replace screening or leader decisions."""
+    from quality.agents import colour, measure, shape
+    size_target = (quality_spec.size_target_cm if quality_spec else None) or _size_target_cm(order)
+    colour_target = (quality_spec.colour_target if quality_spec else None) or _colour_target(order)
+    outline = (order or {}).get("shape_outline")
+    tolerance = quality_spec.tolerance_pct if quality_spec else float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5"))
+    results = [measure.check(photo, size_target, tolerance)]
+    results.append(colour.check(photo, colour_target, results[0].region,
+                                float(os.getenv("QUALITY_COLOUR_DELTA_E", "8"))))
+    results.append(shape.check(photo, reference=outline))
+    return [asdict(result) for result in results]
+
 def _leader_only(user):
     if user["role"] != "leader": raise Err(403, "Only the group leader can do this")
 def _n_members(o): return len({x["member"] for x in (o.data.get("plan") or {}).get("assignments", [])})
@@ -204,6 +237,10 @@ def leader_overview(user, now=None, summary_only=False):
         for o in orders:
             v = _view(s, o, user)
             quality_waiting = [q for q in v.get("quality", []) if q.get("status") == "pending"]
+            quality_waiting = quality_learning.active_learning_sort([
+                {**q, "screening": q.get("screening"), "ts": q.get("ts")}
+                for q in quality_waiting
+            ])
             disputes = [d for d in v.get("disputes", []) if d.get("open")]
             declined = v.get("declined", [])
             needs_leader = o.status in queue_status or bool(quality_waiting or disputes or (declined and o.status == "planned"))
@@ -449,7 +486,16 @@ def buyer_submit_order(user, group_id, details):
              "colour": str(details.get("colour") or "")[:80],
              "specifications": str(details.get("specifications") or "")[:1000],
              "delivery_address": str(details.get("delivery_address") or "")[:300]}
-    response = submit_order(user, group_id, "", {"order": order, "unclear": []})
+    reference_photo = details.get("reference_photo")
+    if reference_photo is not None and not isinstance(reference_photo, str):
+        raise Err(422, "Choose a valid reference photo")
+    if isinstance(reference_photo, str) and len(reference_photo) > 16_500_000:
+        raise Err(422, "Reference photo is too large; choose a smaller image")
+    if reference_photo and reference_photo.split(",", 1)[0].split(";", 1)[0] not in (
+        "data:image/jpeg", "data:image/png", "data:image/webp"
+    ):
+        raise Err(422, "Choose a JPEG, PNG or WebP reference photo")
+    response = submit_order(user, group_id, "", {"order": order, "unclear": [], "reference_photo": reference_photo})
     if user.get("id"):
         with db.S() as s:
             buyer = s.get(db.User, user["id"])
@@ -476,13 +522,38 @@ def submit_order(user, group_id, text, pre=None):
     with db.S() as s:
         g = s.get(db.Group, group_id)
         if not g: raise Err(404, "Group not found")
-        data = {"order": od, "unclear": ex["unclear"], "declined": [], "disputes": [], "checklist": screening.build_checklist(od)}
+        checklist = screening.build_checklist(od)
+        data = {"order": od, "unclear": ex["unclear"], "declined": [], "disputes": [], "checklist": checklist}
         if pre and pre.get("evidence"): data["evidence"] = pre["evidence"]           # original text / transcript / photo / PDF text the order was read from
         if user["role"] == "leader": data["on_behalf"] = True                          # the leader placed it for a buyer (named in the order)
         o = db.Order(group_id=g.id, buyer_id=user["id"], status="submitted", created=time.time(), data=data)
         data["product_key"] = defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
         data["rate_card"] = ratecards.active(s, g.id, data["product_key"])
-        s.add(o); s.flush(); _log(s, o, "order.submitted", user, {**od, "rate_card": {"product": data["rate_card"]["product"], "version": data["rate_card"]["version"]}}); s.commit()
+        s.add(o); s.flush()
+        reference_image_id = None
+        reference_photo = (pre or {}).get("reference_photo")
+        if reference_photo:
+            prepared = prepare(reference_photo)
+            if not prepared:
+                raise Err(422, "That reference photo could not be opened; choose a JPEG, PNG or WebP image")
+            storage_key = hashlib.sha256(f"{o.id}:reference:{prepared['sha256']}".encode()).hexdigest()
+            key = QualityStorage().put(storage_key, prepared["mime"], prepared["bytes"])
+            image = db.QualityImage(
+                sha256=storage_key, mime=prepared["mime"], width=prepared["width"], height=prepared["height"],
+                bytes=len(prepared["bytes"]), storage_key=key, exif_stripped=prepared["exif_stripped"],
+                faces_blurred=prepared["faces_blurred"], uploaded_by=user["id"], order_id=o.id,
+                created_at=time.time(), retention_until=time.time() + int(os.getenv("QUALITY_PHOTO_RETENTION_DAYS", "60")) * 86400,
+                consent_ok=False,
+            )
+            s.add(image); s.flush()
+            reference_image_id = image.id
+            _set(o, quality_reference_image_id=reference_image_id)
+        s.add(db.QualitySpec(
+            order_id=o.id, checklist=checklist,
+            tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+            reference_image_id=reference_image_id, approved_by_leader=False, version=1,
+        ))
+        _log(s, o, "order.submitted", user, {**od, "rate_card": {"product": data["rate_card"]["product"], "version": data["rate_card"]["version"]}}); s.commit()
         if user["role"] != "leader":
             leaders = s.scalars(select(db.User).where(
                 db.User.group_id == g.id, db.User.role == "leader", db.User.active == True
@@ -657,14 +728,31 @@ def tasks(user):
             journey = [{**stage, "pct": int(100 * stage["done"] / stage["units"]) if stage["units"] else 0}
                        for stage in stage_progress.values()]
             for x in assignments:
-                if x["member"] == user["id"]: out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), **x, "accepted": user["id"] in o.data.get("task_accepted", []), "done": min(int(o.data.get("progress", {}).get(_key(x), 0)), x["units"]),
+                if x["member"] == user["id"]:
+                    sample = next((q for q in reversed(o.data.get("quality", []))
+                                   if q.get("member") == user["id"] and q.get("stage") == x["stage"]), None)
+                    coaching_tips = {
+                        "loose_thread": "Trim the loose thread.",
+                        "uneven_stitch": "Check the stitching and make the line even.",
+                        "puckered_seam": "Press the seam flat.",
+                        "handle_not_centred": "Check that the handle is centred.",
+                        "colour_variation": "Compare the colour in daylight.",
+                    }
+                    coaching_tip = coaching_tips.get((sample or {}).get("reason_code"), "") if sample else ""
+                    if not coaching_tip and sample:
+                        screening_items = ((sample.get("screening") or {}).get("items") or [])
+                        for item in screening_items:
+                            if isinstance(item, dict) and item.get("result") in ("possible_defect", "cannot_tell"):
+                                coaching_tip = str(item.get("note") or "")[:160]
+                                break
+                    out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), **x, "accepted": user["id"] in o.data.get("task_accepted", []), "done": min(int(o.data.get("progress", {}).get(_key(x), 0)), x["units"]),
                                 "product": (o.data.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT),
                                 "quantity": o.data["order"]["qty"], "due_at": o.data.get("due_at"),
                                 "days_left": _days_left(o), "journey": journey,
-                                "quality": next(({"status": q["status"], "status_label": i18n.status_label(q["status"], lang), "reason": q.get("reason", ""),
-                                                  "rework": q.get("rework", 0), "ts": q.get("ts")}
-                                                 for q in reversed(o.data.get("quality", []))
-                                                 if q.get("member") == user["id"] and q.get("stage") == x["stage"]), None),
+                                "quality": ({"status": sample["status"], "status_label": i18n.status_label(sample["status"], lang),
+                                             "reason": sample.get("reason", ""), "rework": sample.get("rework", 0),
+                                             "note": sample.get("leader_note", ""), "ts": sample.get("ts"),
+                                             "coaching_tip": coaching_tip} if sample else None),
                                 "checklist": [c["text"] for c in _checklist(o)] if o.status == "in_production" else []})
         return out
 def earnings(user):
@@ -721,6 +809,7 @@ def seller_home(user, now=None):
                 latest.append(message)
             if len(latest) == 3:
                 break
+        quality_view = quality_learning.member_quality_view(user["id"], orders)
         return {"tasks": mine, "earnings": pays,
                 "profile": {"name": profile.name, "skills": profile.skills or [], "capacity": profile.capacity or 0,
                             "language": profile.lang or "en", "consented": bool(profile.consent_at)},
@@ -728,6 +817,8 @@ def seller_home(user, now=None):
                 "pieces_this_week": pieces_this_week,
                 "pay_waiting": sum(float(entry["line"]["total_expected"]) for entry in pays
                                    if entry["status"] == "payout_pending"),
+                "quality_coaching": quality_view["history"],
+                "quality_trend": quality_view["trend"],
                 "latest_updates": latest, "last_seq": -1 if latest_seq is None else latest_seq}
 def decline(user, oid, reason=""):
     with db.S() as s:
@@ -782,6 +873,20 @@ def officer_summary(min_cell=3):
             if len(os_) < min_cell:
                 rows.append({**base, "group": "Suppressed", "block": "Suppressed", "district": "Suppressed", "orders": f"<{min_cell}"})
                 continue
+            quality_samples = list(s.scalars(select(db.QualitySample).where(
+                db.QualitySample.order_id.in_([o.id for o in os_])
+            ))) if os_ else []
+            decided = [x for x in quality_samples if x.status == "decided"]
+            reworked = [x for x in decided if x.decision == "rework"]
+            rework_rate = round(len(reworked) * 100 / len(decided), 1) if decided else None
+            reason_counts = {}
+            for x in reworked:
+                reason = x.reason_code or "other"
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            top_reasons = [{"reason": k, "count": v} for k, v in sorted(reason_counts.items(), key=lambda x: (-x[1], x[0]))[:5]]
+            rework_avoided = sum(
+                quality_learning.rework_avoided(o.data)["estimate_rupees"] for o in os_
+            )
             rows.append({**base, "orders": len(os_), "settled": sum(o.status in POST_PAY for o in os_),
                          "in_progress": sum(o.status in ("accepted", "planned", "in_production", "payout_pending") for o in os_),
                          "in_delivery": sum(o.status in ("ready_for_delivery", "dispatched", "partially_delivered") for o in os_),
@@ -789,7 +894,12 @@ def officer_summary(min_cell=3):
                          "underpriced_offers": sum(bool((o.data.get("price") or {}).get("loss_making")) for o in os_),
                          "open_disputes": sum(d["open"] for o in os_ for d in o.data.get("disputes", [])),
                          "escalated_open": sum(1 for o in os_ for d in o.data.get("disputes", []) if d["open"] and d.get("escalated"))
-                                           + sum(1 for o in os_ for d in o.data.get("quality", []) if d["status"] == "pending" and d.get("escalated"))})
+                                           + sum(1 for o in os_ for d in o.data.get("quality", []) if d["status"] == "pending" and d.get("escalated")),
+                         "quality_rework_rate": rework_rate,
+                         "quality_decision_sample_size": len(decided),
+                         "top_rework_categories": top_reasons,
+                         "rework_avoided_estimate_rupees": round(rework_avoided, 2),
+                         "rework_avoided_notice": "Estimate only; recorded cost basis; does not change pay."})
         return rows
 
 
@@ -840,34 +950,57 @@ def submit_sample(user, oid, note="", photo=None):
         else:
             image_id = None
         attempt_no = sum(1 for q in qs if q["member"] == user["id"]) + 1
-        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id})
-        s.add(db.QualitySample(order_id=oid, member_id=user["id"], stage=x["stage"], image_id=image_id,
-                               attempt_no=attempt_no, status="received", created_at=time.time()))
-        if not s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first():
+        quality_sample = db.QualitySample(order_id=oid, member_id=user["id"], stage=x["stage"], image_id=image_id,
+                                          attempt_no=attempt_no, status="received", created_at=time.time())
+        s.add(quality_sample); s.flush()
+        qs.append({"i": len(qs), "member": user["id"], "name": user["name"], "stage": x["stage"], "note": str(note)[:200], "photo": photo, "status": "pending", "ts": time.time(), "image_id": image_id, "sample_id": quality_sample.id})
+        quality_spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        if not quality_spec:
             od = o.data.get("order", {})
-            s.add(db.QualitySpec(
+            quality_spec = db.QualitySpec(
                 order_id=oid,
-                checklist=_checklist(o),
+                checklist=_checklist(o), reference_image_id=o.data.get("quality_reference_image_id"),
+                size_target_cm=_size_target_cm(od),
                 tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+                colour_target=_colour_target(od),
                 approved_by_leader=False,
                 version=1,
-            ))
+            )
+            s.add(quality_spec)
+        size_matters = bool((o.data.get("order") or {}).get("size") or any(
+            "size" in str(item.get("text", "")).lower() for item in _checklist(o)
+        ))
+        measuring_card_tip = False
+        if size_matters:
+            chat_state = s.get(db.ChatState, user["phone"])
+            history = list(chat_state.history or []) if chat_state else []
+            already_taught = any(isinstance(event, dict) and event.get("event") == "quality_measuring_card_taught"
+                                 for event in history)
+            if not already_taught:
+                measuring_card_tip = True
+                if chat_state:
+                    history.append({"event": "quality_measuring_card_taught", "ts": time.time()})
+                    chat_state.history = history
+                    chat_state.updated_at = time.time()
+                else:
+                    s.add(db.ChatState(phone=user["phone"], step="menu", data={},
+                                       history=[{"event": "quality_measuring_card_taught", "ts": time.time()}],
+                                       lang=user.get("lang", "en"), updated_at=time.time()))
         _set(o, quality=qs); _log(s, o, "quality.sample_submitted", user, {"i": len(qs) - 1, "photo": bool(photo)}); s.commit()
         i, stage, checklist = len(qs) - 1, x["stage"], _checklist(o)
     sc = screening.screen(photo, checklist, stage, note)                          # the network call runs with no database session held open
+    local_agents = _local_quality_agents(photo, (o.data.get("order") or {}), quality_spec) if photo else []
+    sc["agents"] = local_agents
     with db.S() as s:
         o = s.get(db.Order, oid); qs = [dict(q) for q in o.data.get("quality", [])]
         qs[i]["screening"] = sc
         if sc["status"] == "retake":
             qs[i]["status"] = "retake"
+            qs[i]["reason"] = sc.get("summary", "Please send a clearer sample photo.")
         _set(o, quality=qs)
         _log(s, o, "quality.ai_screened", {"role": "system", "id": "ai"}, {"i": i, "status": sc["status"], "flagged": sc.get("flagged", 0), "model": sc["model"],
              "flags": [{"id": f["id"], "confidence": f["confidence"]} for f in screening.flags(sc)]}); s.commit()
-        quality_sample = s.scalars(select(db.QualitySample).where(
-            db.QualitySample.order_id == oid,
-            db.QualitySample.member_id == user["id"],
-            db.QualitySample.status == "received",
-        ).order_by(db.QualitySample.id.desc())).first()
+        quality_sample = s.get(db.QualitySample, qs[i].get("sample_id"))
         if quality_sample:
             quality_sample.status = "retake" if sc["status"] == "retake" else "checked"
             quality_sample.ai_result = sc
@@ -877,7 +1010,11 @@ def submit_sample(user, oid, note="", photo=None):
         nm = user["name"].lower(); ai = screening.describe(sc)
         if sc["status"] != "retake":
             _tell(s, o.group_id, "leader", f"{user['name']} sent a first {stage} sample for order #{oid}{' with a photo' if photo else ''}.\n{ai}\nSend PASS {oid} {nm} or REWORK {oid} {nm} <pieces> <reason>.")
-    return {"ok": True, "photo": bool(photo), "screening": sc}
+    card_path = "/api/quality/measuring-card.pdf"
+    card_url = os.getenv("PUBLIC_URL", "").rstrip("/") + card_path
+    return {"ok": True, "photo": bool(photo), "screening": sc,
+            "measuring_card_tip": measuring_card_tip,
+            "measuring_card_url": (card_url if os.getenv("PUBLIC_URL") else card_path) if measuring_card_tip else None}
 
 def rescreen(user, oid, i):
     """Leader asks for the AI check again (e.g. it was unavailable the first time). Only on a sample still waiting for her decision."""
@@ -886,7 +1023,11 @@ def rescreen(user, oid, i):
         o = _order(s, oid, user); _need(o, "in_production"); qs = o.data.get("quality", [])
         if not 0 <= i < len(qs) or qs[i]["status"] != "pending": raise Err(404, "No sample waiting for review with that number")
         photo, stage, note, checklist = qs[i].get("photo"), qs[i]["stage"], qs[i].get("note", ""), _checklist(o)
+        quality_spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        order_data = o.data.get("order") or {}
     sc = screening.screen(photo, checklist, stage, note)
+    if photo:
+        sc["agents"] = _local_quality_agents(photo, order_data, quality_spec)
     with db.S() as s:
         o = _order(s, oid, user); qs = [dict(q) for q in o.data.get("quality", [])]; qs[i]["screening"] = sc; _set(o, quality=qs)
         _log(s, o, "quality.ai_screened", user, {"i": i, "status": sc["status"], "flagged": sc.get("flagged", 0), "rerun": True}); s.commit(); return _view(s, o, user)
@@ -904,9 +1045,20 @@ def set_checklist(user, oid, items):
     with db.S() as s:
         o = _order(s, oid, user)
         if o.status in POST_PAY + ("blocked", "cancelled"): raise Err(409, "This order is already settled")
-        _set(o, checklist=cl); _log(s, o, "quality.checklist_set", user, {"criteria": len(cl)}); s.commit(); return cl
+        _set(o, checklist=cl)
+        spec = s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id == oid)).first()
+        if spec:
+            spec.checklist = cl
+            spec.approved_by_leader = True
+            spec.version = (spec.version or 1) + 1
+        else:
+            s.add(db.QualitySpec(
+                order_id=oid, checklist=cl, tolerance_pct=float(os.getenv("QUALITY_SIZE_TOLERANCE_PCT", "5")),
+                reference_image_id=o.data.get("quality_reference_image_id"), approved_by_leader=True, version=1,
+            ))
+        _log(s, o, "quality.checklist_set", user, {"criteria": len(cl)}); s.commit(); return cl
 
-def review_sample(user, oid, who, decision, rework=0, reason=""):
+def review_sample(user, oid, who, decision, rework=0, reason="", item_verdicts=None, note=""):
     _leader_only(user)
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "in_production")
@@ -921,12 +1073,15 @@ def review_sample(user, oid, who, decision, rework=0, reason=""):
             except Exception: raise Err(422, f"Say how many pieces need rework (1 to {units}), e.g. REWORK {o.id} {q['name'].lower()} 4 stitching loose")
             q.update(status="rework", rework=n, reason=str(reason or "see leader")[:200]); rw[f"{q['member']}:{q['stage']}"] = n
         q.update(decided_by=user["id"], decided_ts=time.time())
+        if note:
+            q["leader_note"] = str(note)[:200]
         sc = q.get("screening") or {}; q["ai_flagged"] = sc.get("flagged", 0); _set(o, quality=qs, rework=rw)               # kept so the leader's decision can be compared with the AI's flags later
-        quality_sample = s.scalars(select(db.QualitySample).where(
-            db.QualitySample.order_id == oid,
-            db.QualitySample.member_id == q["member"],
-            db.QualitySample.status == "received",
-        ).order_by(db.QualitySample.id.desc())).first()
+        quality_sample = s.get(db.QualitySample, q.get("sample_id"))
+        if not quality_sample:
+            quality_sample = s.scalars(select(db.QualitySample).where(
+                db.QualitySample.order_id == oid, db.QualitySample.member_id == q["member"],
+                db.QualitySample.status.in_(("received", "checked")),
+            ).order_by(db.QualitySample.id.desc())).first()
         if quality_sample:
             quality_sample.status = "decided"
             quality_sample.decision = "pass" if decision == "pass" else "rework"
@@ -935,21 +1090,57 @@ def review_sample(user, oid, who, decision, rework=0, reason=""):
             quality_sample.reason_text = str(reason or "")[:200] or None
             quality_sample.decided_by = user["id"]
             quality_sample.decided_at = time.time()
-            for item in sc.get("items", []):
+            ai_items = {item.get("id"): item for item in sc.get("items", [])}
+            supplied = {}
+            for verdict in item_verdicts or []:
+                if not isinstance(verdict, dict) or verdict.get("verdict") not in ("ok", "defect"):
+                    continue
+                supplied[str(verdict.get("item") or verdict.get("id") or "")] = verdict["verdict"]
+            for criterion in _checklist(o):
+                item = ai_items.get(criterion["id"], {})
                 ai_status = "ok" if item.get("result") == "met" else "defect" if item.get("result") == "possible_defect" else "unsure"
+                confidence = {"high": 0.9, "medium": 0.65, "low": 0.3}.get(item.get("confidence"))
+                human_verdict = supplied.get(criterion["id"], "ok" if decision == "pass" else "defect")
                 s.add(db.QualityLabel(
                     sample_id=quality_sample.id,
-                    item=str(item.get("id", "")),
+                    item=criterion["id"],
                     ai_status=ai_status,
-                    ai_confidence=None,
-                    human_verdict="ok" if decision == "pass" else "defect",
-                    reason_code=str(reason or "")[:80] or None,
+                    ai_confidence=confidence,
+                    human_verdict=human_verdict,
+                    reason_code=str((next((v.get("reason_code") for v in item_verdicts or []
+                                           if isinstance(v, dict) and (v.get("item") or v.get("id")) == criterion["id"]), None)
+                                    or reason or ""))[:80] or None,
                     created_at=time.time(),
                 ))
         _log(s, o, "quality.decided", user, {"i": q["i"], "member": q["member"], "decision": q["status"], "rework": q.get("rework", 0),
-             "ai_status": sc.get("status", "none"), "ai_flagged": sc.get("flagged", 0)}); s.commit()
+             "ai_status": sc.get("status", "none"), "ai_flagged": sc.get("flagged", 0),
+             "item_labels": len(_checklist(o))}); s.commit()
         m = s.get(db.User, q["member"])
         notify.send(m.phone, i18n.t("q_pass", m.lang, o=o.id) if decision == "pass" else i18n.t("q_rework", m.lang, o=o.id, n=q["rework"], why=q["reason"]))
+        return _view(s, o, user)
+
+def request_retake(user, oid, i, reason=""):
+    """Ask the member for another sample; this never decides quality or changes payment."""
+    _leader_only(user)
+    with db.S() as s:
+        o = _order(s, oid, user); _need(o, "in_production")
+        qs = [dict(q) for q in o.data.get("quality", [])]
+        if not 0 <= i < len(qs) or qs[i].get("status") != "pending":
+            raise Err(404, "No sample waiting for a retake request with that number")
+        q = qs[i]
+        q["status"] = "retake"
+        q["reason"] = str(reason or "Please send a clearer photo of the sample.")[:200]
+        q["retake_requested_at"] = time.time()
+        _set(o, quality=qs)
+        sample = s.get(db.QualitySample, q.get("sample_id"))
+        if sample:
+            sample.status = "retake"
+            sample.reason_text = q["reason"]
+        _log(s, o, "quality.retake_requested", user, {"i": i, "member": q["member"]})
+        member = s.get(db.User, q["member"])
+        if member:
+            notify.send(member.phone, i18n.t("q_retake", member.lang, o=oid))
+        s.commit()
         return _view(s, o, user)
 
 def photo(user, oid, i):
@@ -959,6 +1150,240 @@ def photo(user, oid, i):
         q = (o.data.get("quality") or [])
         if not 0 <= i < len(q) or not q[i].get("photo"): raise Err(404, "No photo")
         return q[i]["photo"]
+
+def reference_photo(user, oid):
+    _leader_only(user)
+    with db.S() as s:
+        o = _order(s, oid, user)
+        image_id = o.data.get("quality_reference_image_id")
+        image = s.get(db.QualityImage, image_id) if image_id else None
+        if not image:
+            raise Err(404, "No buyer reference photo")
+        raw = QualityStorage().get(image.storage_key)
+        if not raw:
+            raise Err(404, "Reference photo is no longer available")
+        return "data:" + image.mime + ";base64," + base64.b64encode(raw).decode()
+
+def quality_metrics(user):
+    """Small, transparent leader metrics. Percentages are suppressed below 20 samples."""
+    _leader_only(user)
+    with db.S() as s:
+        order_ids = list(s.scalars(select(db.Order.id).where(db.Order.group_id == user["group_id"])))
+        samples = list(s.scalars(select(db.QualitySample).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        labels = list(s.scalars(select(db.QualityLabel).join(
+            db.QualitySample, db.QualityLabel.sample_id == db.QualitySample.id
+        ).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        specs = list(s.scalars(select(db.QualitySpec).where(db.QualitySpec.order_id.in_(order_ids)))) if order_ids else []
+    month_start = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+    first_samples = {}
+    for sample in samples:
+        if sample.attempt_no != 1:
+            continue
+        key = (sample.order_id, sample.member_id, sample.stage)
+        first_samples[key] = sample
+    first_decisions = [sample for sample in first_samples.values() if sample.decision in ("pass", "rework")]
+    passed = sum(sample.decision == "pass" for sample in first_decisions)
+    compared = [label for label in labels if label.ai_status in ("ok", "defect")]
+    agreement_sample_size = len({label.sample_id for label in compared})
+    matches = sum(label.ai_status == label.human_verdict for label in compared)
+    retakes = sum(sample.status == "retake" for sample in samples)
+    monthly_sample_ids = {label.sample_id for label in labels if label.created_at and label.created_at >= month_start}
+    recent_labels = [label for label in labels if label.created_at and label.created_at >= month_start and label.human_verdict == "defect"]
+    sample_by_id = {sample.id: sample for sample in samples}
+    spec_by_order = {spec.order_id: spec for spec in specs}
+    defect_counts = {}
+    for label in recent_labels:
+        sample = sample_by_id.get(label.sample_id)
+        spec = spec_by_order.get(sample.order_id) if sample else None
+        criterion = next((item for item in (spec.checklist or []) if item.get("id") == label.item), {}) if spec else {}
+        name = criterion.get("text") or label.item
+        defect_counts[name] = defect_counts.get(name, 0) + 1
+    enough = len(samples) >= 20
+    enough_agreement = agreement_sample_size >= 20
+    enough_month = len(monthly_sample_ids) >= 20
+    def metric(value, n, enough_data):
+        return {"value": round(value, 1) if enough_data and value is not None else None,
+                "sample_size": n, "display": f"{round(value, 1)}%" if enough_data and value is not None else "not enough data yet"}
+    return {
+        "first_pass_rate": metric(passed * 100 / len(first_decisions) if first_decisions else None, len(first_decisions), len(first_decisions) >= 20),
+        "ai_leader_agreement": metric(matches * 100 / len(compared) if compared else None, agreement_sample_size, enough_agreement),
+        "retake_rate": metric(retakes * 100 / len(samples) if samples else None, len(samples), enough),
+        "top_defect_types": ([{"item": item, "count": count} for item, count in sorted(defect_counts.items(), key=lambda row: (-row[1], row[0]))[:3]]
+                             if enough_month else []),
+        "top_defect_sample_size": len(monthly_sample_ids),
+        "sample_size": len(samples),
+        "calibration": quality_learning.fit_calibration(labels),
+        "threshold_proposals": [
+            {"item": item, **proposal}
+            for item, proposal in quality_learning.propose_thresholds(labels).items()
+        ],
+        "learning_metrics": quality_learning.compute_metrics(samples, labels),
+        "notice": "AI suggestions can be wrong. You decide.",
+    }
+
+
+def quality_learning_status(user):
+    """Calibrations and threshold proposals; proposals never change active behaviour."""
+    _leader_only(user)
+    with db.S() as s:
+        order_ids = list(s.scalars(select(db.Order.id).where(db.Order.group_id == user["group_id"])))
+        samples = list(s.scalars(select(db.QualitySample).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        labels = list(s.scalars(select(db.QualityLabel).join(
+            db.QualitySample, db.QualityLabel.sample_id == db.QualitySample.id
+        ).where(db.QualitySample.order_id.in_(order_ids)))) if order_ids else []
+        active = s.scalars(select(db.QualityModel).where(db.QualityModel.active == True).order_by(db.QualityModel.created_at.desc())).first()  # noqa: E712
+    calibration = quality_learning.fit_calibration(labels)
+    proposals = quality_learning.propose_thresholds(labels)
+    for item, proposal in proposals.items():
+        proposal["item"] = item
+    raw_metrics = quality_learning.compute_metrics(samples, labels)
+    return {
+        "minimum_labels": int(os.getenv("QUALITY_MIN_LABELS", "50")),
+        "label_sample_size": len(labels),
+        "calibration": calibration,
+        "threshold_proposals": list(proposals.values()),
+        "active_thresholds": active.thresholds if active else {
+            "default": float(os.getenv("QUALITY_ATTENTION_THRESHOLD", "0.6"))
+        },
+        "active_model_version": active.version if active else None,
+        "metrics": raw_metrics,
+        "notice": "AI suggestions can be wrong. You decide.",
+    }
+
+
+def quality_create_shadow(user, candidate_thresholds=None):
+    _leader_only(user)
+    status = quality_learning_status(user)
+    thresholds = candidate_thresholds or status["active_thresholds"]
+    with db.S() as s:
+        version = f"shadow-{int(time.time())}"
+        model = db.QualityModel(
+            version=version,
+            created_at=time.time(),
+            thresholds=dict(thresholds or {}),
+            calibration={"mode": "shadow"},
+            metrics=quality_learning.shadow_result(status["active_thresholds"], thresholds, []),
+            active=False,
+        )
+        s.add(model); s.commit()
+        LED.append("quality.shadow_created", {"version": version, "candidate": True},
+                   f"{user['role']}:{user['id']}", s=s)
+        s.commit()
+    return {"ok": True, "version": version, "mode": "shadow", "affects_users": False}
+
+
+def quality_approve_thresholds(user, item=None):
+    _leader_only(user)
+    status = quality_learning_status(user)
+    proposals = {p["item"]: p for p in status["threshold_proposals"] if p.get("threshold") is not None}
+    selected = proposals if item is None else ({item: proposals[item]} if item in proposals else {})
+    if not selected:
+        raise Err(409, "There is not enough label data to approve a threshold proposal")
+    thresholds = dict(status["active_thresholds"])
+    thresholds.update({key: value["threshold"] for key, value in selected.items()})
+    now = time.time()
+    with db.S() as s:
+        for model in s.scalars(select(db.QualityModel).where(db.QualityModel.active == True)):  # noqa: E712
+            model.active = False
+        version = f"approved-{int(now)}"
+        model = db.QualityModel(
+            version=version, created_at=now, thresholds=thresholds,
+            calibration=status["calibration"], metrics=status["metrics"], active=True,
+        )
+        s.add(model)
+        s.commit()
+        LED.append("quality.thresholds_approved", {"version": version, "items": list(selected)},
+                   f"{user['role']}:{user['id']}", s=s)
+        s.commit()
+    return {"ok": True, "version": version, "thresholds": thresholds, "approved_items": list(selected)}
+
+
+def supplier_quality_profile(user, group_id=None):
+    if user["role"] not in ("buyer", "leader", "officer"):
+        raise Err(403, "Supplier quality profiles are for buyers, leaders and officers")
+    with db.S() as s:
+        if group_id is None:
+            gid = user["group_id"]
+        else:
+            try:
+                gid = int(group_id)
+            except (TypeError, ValueError):
+                raise Err(422, "Choose a valid group")
+        if gid is None:
+            raise Err(404, "Group not found")
+        if user["role"] == "leader" and gid != user["group_id"]:
+            raise Err(403, "You cannot view another group's quality profile")
+        orders = list(s.scalars(select(db.Order).where(db.Order.group_id == gid)))
+        delivered = [o for o in orders if o.status in ("settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed")]
+        samples = list(s.scalars(select(db.QualitySample).where(
+            db.QualitySample.order_id.in_([o.id for o in delivered])
+        )) if delivered else [])
+    return quality_learning.supplier_profile(delivered, samples)
+
+
+def rework_avoided_estimate(user, oid=None):
+    if oid is not None:
+        with db.S() as s:
+            if user["role"] == "leader":
+                o = _order(s, oid, user)
+            else:
+                o = s.get(db.Order, oid)
+                if not o:
+                    raise Err(404, "Order not found")
+            return quality_learning.rework_avoided(o.data)
+    if user["role"] not in ("leader", "officer"):
+        raise Err(403, "Rework estimates are for leaders and officers")
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(db.Order.group_id == user["group_id"]))) if user["role"] == "leader" else list(s.scalars(select(db.Order)))
+    return {
+        "orders": [
+            {"order_id": o.id, **quality_learning.rework_avoided(o.data)}
+            for o in orders
+        ]
+    }
+
+
+def member_quality(user):
+    if user["role"] != "seller":
+        raise Err(403, "Only a member can view her own quality trend")
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(db.Order.group_id == user["group_id"])))
+    return quality_learning.member_quality_view(user["id"], orders)
+
+
+def quality_certificate(user, oid):
+    if user["role"] not in ("leader", "buyer"):
+        raise Err(403, "Quality certificates are for the order's leader or buyer")
+    with db.S() as s:
+        o = s.get(db.Order, oid)
+        if not o:
+            raise Err(404, "Order not found")
+        if user["role"] == "leader" and o.group_id != user["group_id"]:
+            raise Err(403, "You cannot view another group's order")
+        if user["role"] == "buyer" and o.buyer_id != user["id"]:
+            raise Err(403, "You cannot view another buyer's order")
+        if o.status not in ("settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed"):
+            raise Err(409, "Generate a certificate after dispatch")
+        samples = list(s.scalars(select(db.QualitySample).where(db.QualitySample.order_id == oid)))
+    data = quality_learning.certificate_data(o, samples)
+    return data
+
+
+def quality_certificate_pdf(user, oid):
+    data = quality_certificate(user, oid)
+    return quality_learning.certificate_pdf(data)
+
+
+def quality_certificate_page(oid, base_url=""):
+    with db.S() as s:
+        o = s.get(db.Order, oid)
+        if not o:
+            raise Err(404, "Order not found")
+        if o.status not in ("settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed"):
+            raise Err(409, "Generate a certificate after dispatch")
+    data = quality_learning.certificate_data(o)
+    url = str(base_url).rstrip("/") + f"/api/quality/certificates/{oid}"
+    return quality_learning.certificate_page(data, url)
 
 def _risk_calc(s, o, dl):
     a = (o.data.get("plan") or {}).get("assignments", [])

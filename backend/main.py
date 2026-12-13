@@ -3,7 +3,7 @@ import asyncio, base64, contextlib, csv, hmac, io, json, logging, os, pathlib, t
 from xml.sax.saxutils import escape
 from sqlalchemy import func, select
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 import auth, bootstrap, bot, db, events, media as mediafetch, notify, svc, voice
 
@@ -75,6 +75,23 @@ def readyz():                                                 # readiness: datab
 @app.get("/api/public")
 def public():                                                  # only what the landing page needs to point people at the WhatsApp number
     return {"whatsapp": os.getenv("TWILIO_WHATSAPP_NUMBER", "whatsapp:+14155238886").replace("whatsapp:", ""), "join": os.getenv("SANDBOX_JOIN_PHRASE", "")}
+
+@app.get("/api/quality/measuring-card.pdf")
+def quality_measuring_card():
+    try:
+        from quality.measuring_card import printable_pdf
+        pdf = printable_pdf()
+    except Exception:
+        log.exception("measuring card PDF could not be generated")
+        raise HTTPException(503, "The measuring card is temporarily unavailable")
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="sakhi-measuring-card.pdf"'})
+
+@app.get("/api/quality/certificates/{oid}", include_in_schema=False)
+def quality_certificate_page(oid: int, request: Request):
+    base = (os.getenv("PUBLIC_URL") or str(request.base_url)).rstrip("/")
+    page = svc.quality_certificate_page(oid, base)
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 @app.get("/app/go", include_in_schema=False)
 def magic_link_page():
@@ -193,6 +210,13 @@ def b_products(u=B): return svc.buyer_products(u)
 def b_home(u=B): return svc.buyer_home(u)
 @app.get("/api/buyer/last-order")
 def b_last_order(u=B): return svc.last_order(u)
+@app.get("/api/buyer/quality-profile")
+def b_quality_profile(u=B): return svc.supplier_quality_profile(u)
+@app.get("/api/buyer/orders/{oid}/quality/certificate.pdf")
+def b_quality_certificate_pdf(oid: int, u=B):
+    pdf = svc.quality_certificate_pdf(u, oid)
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="quality-certificate-order-{oid}.pdf"'})
 @app.post("/api/buyer/group")
 def b_set_group(b: dict, u=B): return svc.set_preferred_group(u, b.get("group_id"))
 @app.post("/api/buyer/orders")
@@ -265,13 +289,42 @@ def l_approve(oid: int, u=L): return svc.approve_payout(u, oid)
 @app.post("/api/leader/orders/{oid}/disputes/{i}/resolve")
 def l_resolve(oid: int, i: int, b: dict, u=L): return svc.resolve_dispute(u, oid, i, b.get("note", ""))
 @app.post("/api/leader/orders/{oid}/quality")
-def l_quality(oid: int, b: dict, u=L): return svc.review_sample(u, oid, b.get("member", ""), "pass" if b.get("decision") == "pass" else "rework", b.get("rework", 0), b.get("reason", ""))
+def l_quality(oid: int, b: dict, u=L):
+    return svc.review_sample(u, oid, b.get("member", ""), "pass" if b.get("decision") == "pass" else "rework",
+                             b.get("rework", 0), b.get("reason", ""), b.get("item_verdicts"), b.get("note", ""))
 @app.post("/api/leader/orders/{oid}/risk")
 def l_risk(oid: int, b: dict, u=L): return svc.risk(u, oid, b.get("days_left"))
+@app.get("/api/leader/orders/{oid}/quality/reference/photo")
+def l_reference_photo(oid: int, u=L): return _img(svc.reference_photo(u, oid))
 @app.get("/api/leader/orders/{oid}/quality/{i}/photo")
 def l_photo(oid: int, i: int, u=L): return _img(svc.photo(u, oid, i))
 @app.post("/api/leader/orders/{oid}/quality/{i}/rescreen")
 def l_rescreen(oid: int, i: int, u=L): return svc.rescreen(u, oid, i)
+@app.post("/api/leader/orders/{oid}/quality/{i}/retake")
+def l_retake(oid: int, i: int, b: dict, u=L): return svc.request_retake(u, oid, i, b.get("reason", ""))
+@app.get("/api/leader/quality/metrics")
+def l_quality_metrics(u=L): return svc.quality_metrics(u)
+@app.get("/api/leader/quality/learning")
+def l_quality_learning(u=L): return svc.quality_learning_status(u)
+@app.post("/api/leader/quality/shadow")
+def l_quality_shadow(b: dict, u=L): return svc.quality_create_shadow(u, b.get("thresholds"))
+@app.post("/api/leader/quality/thresholds/approve")
+def l_quality_approve(b: dict, u=L): return svc.quality_approve_thresholds(u, b.get("item"))
+@app.get("/api/leader/quality/threshold-proposals")
+def l_quality_proposals(u=L): return svc.quality_learning_status(u)
+@app.post("/api/leader/quality/approve-thresholds")
+def l_quality_approve_alias(b: dict, u=L): return svc.quality_approve_thresholds(u, b.get("item"))
+@app.get("/api/leader/quality/rework-avoided")
+def l_rework_avoided(u=L): return svc.rework_avoided_estimate(u)
+@app.get("/api/leader/orders/{oid}/quality/rework-avoided")
+def l_order_rework_avoided(oid: int, u=L): return svc.rework_avoided_estimate(u, oid)
+@app.get("/api/leader/orders/{oid}/quality/certificate.pdf")
+def l_quality_certificate_pdf(oid: int, u=L):
+    pdf = svc.quality_certificate_pdf(u, oid)
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'inline; filename="quality-certificate-order-{oid}.pdf"'})
+@app.get("/api/leader/quality/supplier-profile")
+def l_supplier_profile(u=L): return svc.supplier_quality_profile(u)
 @app.get("/api/leader/orders/{oid}/checklist")
 def l_checklist(oid: int, u=L): return svc.get_checklist(u, oid)
 @app.put("/api/leader/orders/{oid}/checklist")
@@ -314,6 +367,8 @@ def s_rc_ok(cid: int, u=M): return svc.approve_ratecard(u, cid)
 def s_tasks(u=M): return svc.tasks(u)
 @app.get("/api/seller/home")
 def s_home(u=M): return svc.seller_home(u)
+@app.get("/api/seller/quality")
+def s_quality(u=M): return svc.member_quality(u)
 @app.get("/api/seller/earnings")
 def s_earn(u=M): return svc.earnings(u)
 @app.post("/api/seller/orders/{oid}/done")
@@ -348,11 +403,13 @@ def _img(data_url):
 # ---- officer / mission / federation: aggregates only ----
 @app.get("/api/officer/summary")
 def o_summary(u=Depends(auth.require("officer"))): return svc.officer_summary()
+@app.get("/api/officer/quality")
+def o_quality(u=Depends(auth.require("officer"))): return svc.officer_summary()
 @app.get("/api/officer/concerns")
 def o_concerns(u=Depends(auth.require("officer"))): return svc.officer_member_concerns(u)
 @app.get("/api/officer/export.csv")
 def o_export(u=Depends(auth.require("officer"))):
-    rows = svc.officer_summary(); out = io.StringIO(); w = csv.DictWriter(out, ["group", "block", "district", "orders", "settled", "in_progress", "in_delivery", "closed", "blocked", "cancelled", "underpriced_offers", "open_disputes", "escalated_open"])
+    rows = svc.officer_summary(); out = io.StringIO(); w = csv.DictWriter(out, ["group", "block", "district", "orders", "settled", "in_progress", "in_delivery", "closed", "blocked", "cancelled", "underpriced_offers", "open_disputes", "escalated_open", "quality_rework_rate", "quality_decision_sample_size", "rework_avoided_estimate_rupees"])
     w.writeheader(); [w.writerow(r) for r in rows]
     return Response(out.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=sakhi_khata_summary.csv"})
 def _cron_auth(request):                                    # call from a scheduler (Railway cron, cron-job.org): header X-Cron-Secret
