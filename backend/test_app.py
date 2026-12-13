@@ -1,4 +1,4 @@
-import time, db
+import asyncio, time, db
 from fastapi.testclient import TestClient
 import fixtures, bot, bootstrap, svc, auth
 
@@ -192,6 +192,76 @@ def test_language_switch_changes_the_pay_slip_not_the_numbers(world):
     hi = chat("m1", "EARNINGS"); assert "आपने" in hi and "Rs 1536.00" in hi and "Rs 64.00" in hi
     chat("m1", "LANG 3"); hg = chat("m1", "maine kitna kamaya, aur kyun?"); assert "aapne" in hg and "Rs 1536.00" in hg
     assert "set to English" in chat("m1", "LANG 1") and "you made" in chat("m1", "EARNINGS")
+
+
+def test_language_change_updates_preferred_language_and_voice_command_waits_for_confirmation(world):
+    member = "whatsapp:" + SELLER
+    heard = bot.handle(member, "language mr", None, {"kind": "voice"})
+    assert "I heard:" in heard and "मराठी" not in heard
+    with db.S() as s:
+        user = s.scalars(db.select(db.User).where(db.User.phone == SELLER)).one()
+        assert user.lang == "en" and user.preferred_language == "en"
+
+    changed = bot.handle(member, "yes")
+    assert "मराठी" in changed
+    with db.S() as s:
+        user = s.scalars(db.select(db.User).where(db.User.phone == SELLER)).one()
+        assert user.lang == "mr" and user.preferred_language == "mr"
+
+
+def test_whatsapp_voice_requires_clear_asr_and_sends_text_with_audio(monkeypatch, world):
+    import main
+    import language_service
+    import voice
+
+    async def recognized(*args, **kwargs):
+        return language_service.ASRResult(
+            "I need 200 cloth bags for 15 days at 60 rupees each", 0.9
+        )
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", recognized)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    monkeypatch.setattr(voice, "create_public_audio_url",
+                        lambda *args, **kwargs: asyncio.sleep(0, result="https://public.test/reply.ogg"))
+    monkeypatch.setattr(llm, "extract_details", lambda parts, today=None: {
+        "order": {"product": "Cloth bag", "qty": 200, "offered_price": 60,
+                  "deadline_days": 15, "delivery_date": None, "colour": None},
+        "unclear": [],
+    })
+    bot.handle("whatsapp:" + BUYER, "hi")
+    bot.handle("whatsapp:" + BUYER, "1")
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": "SM-voice-ok",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert response.status_code == 200
+    assert "Please confirm these details" in response.text
+    assert "<Body>" in response.text and "<Media>https://public.test/reply.ogg</Media>" in response.text
+
+
+def test_whatsapp_low_confidence_voice_falls_back_to_typing(monkeypatch, world):
+    import language_service
+    import voice
+
+    async def uncertain(*args, **kwargs):
+        return language_service.ASRResult("accept order 1", 0.1)
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", uncertain)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": "SM-voice-low",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert "repeat it or type" in response.text
+    assert svc.my_orders({"id": 2, "role": "buyer"}) == []
 
 def test_sample_review_photo_privacy_and_one_pending_at_a_time(world):
     start_order()

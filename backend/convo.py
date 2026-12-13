@@ -3,11 +3,17 @@ leader review -> member tasks -> earnings. It remembers the step per phone numbe
 dashboards and the typed commands, so permissions and the ledger are unchanged. handle() returns None when the old command handler should answer.
 The AI recommends and explains; the leader and the group decide. Nothing here sets anyone's pay."""
 import datetime, os, re, time
+from dataclasses import dataclass
 from decimal import Decimal as D
 from sqlalchemy import select
 import db, defaults, engine as E, i18n, llm, screening, svc
+import pay_explainer
 
 TTL = max(1, int(os.getenv("CHAT_TTL_MIN", "30"))) * 60
+@dataclass(frozen=True)
+class VoiceReplay:
+    text: str
+
 GREET = {"hi", "hii", "hiii", "hello", "hey", "hlo", "namaste", "namaskar", "menu", "start", "नमस्ते", "हेलो", "हाय", "मेनू", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ"}
 STOP = {"cancel", "exit", "stop", "reset"}
 YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "ಇಲ್ಲ"}
@@ -99,7 +105,10 @@ def _choose(options, t):
     return None
 def _is_command(role, w):
     if not w: return False
-    return w[0] in CMDS.get(role, ()) or (role == "seller" and any(x in w for x in EARN_WORDS))
+    return (w[0] in CMDS.get(role, ())
+            or (role == "seller" and (
+                any(x in w for x in EARN_WORDS) or pay_explainer.detect_intent(" ".join(w))
+            )))
 def _looks_like_order(t):
     return E.parse_order(t or "")["order"]["qty"] is not None or (any(c.isdigit() for c in (t or "")) and len((t or "").split()) >= 5)
 def _opts(pairs): return "\n".join(f"{i}. {lab}" for i, (_, lab) in enumerate(pairs, 1))
@@ -117,7 +126,7 @@ def _ingest(t, media):
     if kind == "pdf":
         if not media.get("text"): return None, None, "I could not read any text in that PDF. Please send a photo of the order, a voice note, or type it."
         return (media["text"] + ("\n" + t if t else "")), {"source": "pdf", "extracted_text": media["text"][:3000], "media_url": media.get("url")}, None
-    if kind == "voice": return t, {"source": "voice", "transcript": t, "media_url": media.get("url")}, None
+    if kind == "voice": return t, {"source": "voice", "transcript": t}, None
     return t, {"source": "text", "text": t}, None
 
 # ---------- new order ----------
@@ -269,6 +278,21 @@ def _step_confirm(u, phone, st, t, w, media):
         _clear(phone); _save(phone, "menu", {})
         return "Okay, the order was not placed. Reply 1 to start another order or 9 for the menu."
     return "Please reply with:\n1. Confirm order\n2. Edit details\n3. Cancel order"
+
+
+def _step_voice_confirm(u, phone, st, t, w, media):
+    data = st["data"]
+    answer = " ".join((t or "").strip().lower().split())
+    if answer in YES:
+        _save(phone, data.get("prior_step"), data.get("prior_data") or {})
+        transcript = data["transcript"]
+        result = handle(u, phone, transcript, transcript.lower().split(),
+                        {"kind": "voice", "voice_confirmed": True})
+        return result if result is not None else VoiceReplay(transcript)
+    if answer in NO or answer in STOP:
+        _save(phone, data.get("prior_step"), data.get("prior_data") or {})
+        return i18n.t("voice_repeat", u["lang"])
+    return i18n.t("voice_confirmation", u["lang"], text=data["transcript"])
 
 def _step_group_pick(u, phone, st, t, w, media):
     d = st["data"]
@@ -685,6 +709,7 @@ def _menu(u, phone):
 
 STEPS = {"menu": _step_menu, "leader_more": _step_leader_more, "buyer_name": _step_buyer_name, "details": _step_details, "missing": _step_missing, "confirm": _step_confirm, "edit": _step_edit,
          "group_pick": _step_group_pick, "repeat_confirm": _step_repeat_confirm, "expired": _step_expired, "cancel_confirm": _step_cancel_confirm,
+         "voice_confirm": _step_voice_confirm,
          "quote_confirm": _step_quote_confirm, "start_confirm": _step_start_confirm, "payout_confirm": _step_payout_confirm, "payout_approve_confirm": _step_payout_approve_confirm,
          "after_submit": _step_after_submit, "quote_price": _step_quote_price, "check_pick": _step_check_pick, "review_pick": _step_review_pick,
          "review_act": _step_review_act, "resolve_note": _step_resolve_note, "work_menu": _step_work_menu, "work_order": _step_work_order, "work_pieces": _step_work_pieces,
@@ -699,6 +724,13 @@ def handle(u, phone, t, w, media):
     if role not in MENUS: return None
     kind = (media or {}).get("kind")
     active = st and st.get("step")
+    if kind == "voice" and not (media or {}).get("voice_confirmed") and (
+            active not in ("buyer_name", "details", "missing", "edit") or _is_command(role, w)):
+        prior_data = dict(st.get("data") or {}) if st else {}
+        transcript = (t or "")[:300]
+        return _go(phone, "voice_confirm", {"transcript": transcript, "prior_step": active,
+                                             "prior_data": prior_data},
+                   i18n.t("voice_confirmation", u["lang"], text=transcript))
     if active == "expired": return _step_expired(u, phone, st, t, w, media)
     if word in ("menu", "9", "help"): return _menu(u, phone)
     if word in ("0", "back"): return _back(u, phone, st) if active else _menu(u, phone)

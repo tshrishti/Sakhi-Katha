@@ -1,12 +1,19 @@
 import os, time
-from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, JSON, select
+from sqlalchemy import create_engine, Column, Integer, String, Boolean, Float, JSON, Numeric, select
 from sqlalchemy.orm import declarative_base, sessionmaker
 import engine as E
 
-URL = os.getenv("DATABASE_URL") or "sqlite:///sakhi.db"
+ENV = os.getenv("ENV", "prod").strip().lower()
+URL = (os.getenv("DATABASE_URL") or "").strip()
+if not URL:
+    if ENV != "dev":
+        raise RuntimeError("DATABASE_URL is required outside development. Configure Render to attach its PostgreSQL database.")
+    URL = "sqlite:///sakhi.db"
 if URL.startswith("postgres://"): URL = URL.replace("postgres://", "postgresql://", 1)
 if URL.startswith("postgresql://"): URL = URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 IS_SQLITE = URL.startswith("sqlite")
+if ENV != "dev" and IS_SQLITE:
+    raise RuntimeError("SQLite is not supported outside development because the deployment filesystem is ephemeral. Configure PostgreSQL.")
 engine = create_engine(URL, connect_args={"check_same_thread": False} if IS_SQLITE else {},
                        **({} if IS_SQLITE else {"pool_pre_ping": True, "pool_recycle": 280, "pool_size": 5, "max_overflow": 5}))   # managed Postgres closes idle connections
 S = sessionmaker(engine, expire_on_commit=False)
@@ -23,6 +30,7 @@ class User(Base):                      # role: buyer | seller (SHG member) | lea
     name = Column(String, nullable=False); role = Column(String, nullable=False); group_id = Column(Integer)
     skills = Column(JSON, default=list); capacity = Column(Integer, default=0)
     active = Column(Boolean, default=True); consent_at = Column(Float); lang = Column(String, default="en")
+    preferred_language = Column(String, default="en")
     preferred_group_id = Column(Integer)
     last_active_at = Column(Float)
 
@@ -92,6 +100,19 @@ class BuyerPayment(Base):
     status = Column(String, nullable=False); amount = Column(Float, nullable=False)
     paid_at = Column(Float); note = Column(String, default=""); actor_id = Column(Integer, nullable=False)
 
+class MemberPayAdjustment(Base):
+    __tablename__ = "member_pay_adjustments"
+    id = Column(Integer, primary_key=True)
+    group_id = Column(Integer, nullable=False, index=True)
+    member_id = Column(Integer, nullable=False, index=True)
+    order_id = Column(Integer)
+    period = Column(String, nullable=False)
+    kind = Column(String, nullable=False)
+    amount = Column(Numeric(12, 2), nullable=False)
+    reason = Column(String, nullable=False)
+    actor_id = Column(Integer, nullable=False)
+    created = Column(Float, nullable=False)
+
 class OrderNote(Base):
     __tablename__ = "order_notes"
     id = Column(Integer, primary_key=True); order_id = Column(Integer, nullable=False)
@@ -147,15 +168,21 @@ class DBLedger:
 def ensure_columns():
     """create_all never alters existing tables: add columns introduced after the first deploy."""
     from sqlalchemy import inspect, text
-    try:
-        user_columns = {c["name"] for c in inspect(engine).get_columns("users")}
-        if "lang" not in user_columns:
-            with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN lang VARCHAR DEFAULT 'en'"))
-        if "preferred_group_id" not in user_columns:
-            with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN preferred_group_id INTEGER"))
-        if "last_active_at" not in user_columns:
-            with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN last_active_at FLOAT"))
-        join_request_columns = {c["name"] for c in inspect(engine).get_columns("join_requests")}
-        if "consent_at" not in join_request_columns:
-            with engine.begin() as c: c.execute(text("ALTER TABLE join_requests ADD COLUMN consent_at FLOAT"))
-    except Exception: pass
+    user_columns = {c["name"] for c in inspect(engine).get_columns("users")}
+    if "lang" not in user_columns:
+        with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN lang VARCHAR DEFAULT 'en'"))
+    if "preferred_group_id" not in user_columns:
+        with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN preferred_group_id INTEGER"))
+    if "last_active_at" not in user_columns:
+        with engine.begin() as c: c.execute(text("ALTER TABLE users ADD COLUMN last_active_at FLOAT"))
+    if "preferred_language" not in user_columns:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE users ADD COLUMN preferred_language VARCHAR"))
+    with engine.begin() as c:
+        c.execute(text(
+            "UPDATE users SET preferred_language = COALESCE(NULLIF(lang, ''), 'en') "
+            "WHERE preferred_language IS NULL OR preferred_language = ''"
+        ))
+    join_request_columns = {c["name"] for c in inspect(engine).get_columns("join_requests")}
+    if "consent_at" not in join_request_columns:
+        with engine.begin() as c: c.execute(text("ALTER TABLE join_requests ADD COLUMN consent_at FLOAT"))

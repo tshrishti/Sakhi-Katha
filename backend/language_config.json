@@ -1,0 +1,290 @@
+{
+  "languages": [
+    {
+      "code": "en",
+      "name": "English",
+      "bhashini_code": "en",
+      "numbers": {
+        "small": ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"],
+        "tens": ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"],
+        "hundred": "hundred",
+        "thousand": "thousand",
+        "lakh": "lakh",
+        "crore": "crore",
+        "rupee": "rupees",
+        "paise": "paise",
+        "negative": "minus"
+      }
+    },
+    {
+      "code": "hi",
+      "name": "हिन्दी",
+      "bhashini_code": "hi",
+      "numbers": {
+        "small": ["शून्य", "एक", "दो", "तीन", "चार", "पाँच", "छह", "सात", "आठ", "नौ", "दस", "ग्यारह", "बारह", "तेरह", "चौदह", "पंद्रह", "सोलह", "सत्रह", "अठारह", "उन्नीस"],
+        "tens": ["", "", "बीस", "तीस", "चालीस", "पचास", "साठ", "सत्तर", "अस्सी", "नब्बे"],
+        "hundred": "सौ",
+        "thousand": "हज़ार",
+        "lakh": "लाख",
+        "crore": "करोड़",
+        "rupee": "रुपये",
+        "paise": "पैसे",
+        "negative": "माइनस"
+      }
+    },
+    {
+      "code": "mr",
+      "name": "मराठी",
+      "bhashini_code": "mr",
+      "numbers": {
+        "small": ["शून्य", "एक", "दोन", "तीन", "चार", "पाच", "सहा", "सात", "आठ", "नऊ", "दहा", "अकरा", "बारा", "तेरा", "चौदा", "पंधरा", "सोळा", "सतरा", "अठरा", "एकोणीस"],
+        "tens": ["", "", "वीस", "तीस", "चाळीस", "पन्नास", "साठ", "सत्तर", "ऐंशी", "नव्वद"],
+        "hundred": "शे",
+        "thousand": "हजार",
+        "lakh": "लाख",
+        "crore": "कोटी",
+        "rupee": "रुपये",
+        "paise": "पैसे",
+        "negative": "वजा"
+      }
+    },
+    {
+      "code": "bn",
+      "name": "বাংলা",
+      "bhashini_code": "bn",
+      "numbers": {
+        "small": ["শূন্য", "এক", "দুই", "তিন", "চার", "পাঁচ", "ছয়", "সাত", "আট", "নয়", "দশ", "এগারো", "বারো", "তেরো", "চৌদ্দ", "পনেরো", "ষোলো", "সতেরো", "আঠারো", "উনিশ"],
+        "tens": ["", "", "কুড়ি", "ত্রিশ", "চল্লিশ", "পঞ্চাশ", "ষাট", "সত্তর", "আশি", "নব্বই"],
+        "hundred": "শো",
+        "thousand": "হাজার",
+        "lakh": "লক্ষ",
+        "crore": "কোটি",
+        "rupee": "টাকা",
+        "paise": "পয়সা",
+        "negative": "মাইনাস"
+      }
+    },
+    {
+      "code": "ta",
+      "name": "தமிழ்",
+      "bhashini_code": "ta",
+      "numbers": {
+        "small": ["பூஜ்ஜியம்", "ஒன்று", "இரண்டு", "மூன்று", "நான்கு", "ஐந்து", "ஆறு", "ஏழு", "எட்டு", "ஒன்பது", "பத்து", "பதினொன்று", "பன்னிரண்டு", "பதின்மூன்று", "பதினான்கு", "பதினைந்து", "பதினாறு", "பதினேழு", "பதினெட்டு", "பத்தொன்பது"],
+        "tens": ["", "", "இருபது", "முப்பது", "நாற்பது", "ஐம்பது", "அறுபது", "எழுபது", "எண்பது", "தொண்ணூறு"],
+        "hundred": "நூறு",
+        "thousand": "ஆயிரம்",
+        "lakh": "லட்சம்",
+        "crore": "கோடி",
+        "rupee": "ரூபாய்",
+        "paise": "பைசா",
+        "negative": "கழித்தல்"
+      }
+    }
+  ],
+  "aliases": {
+    "english": "en",
+    "hindi": "hi",
+    "हिन्दी": "hi",
+    "हिंदी": "hi",
+    "marathi": "mr",
+    "मराठी": "mr",
+    "bengali": "bn",
+    "বাংলা": "bn",
+    "tamil": "ta",
+    "தமிழ்": "ta",
+    "hinglish": "hi",
+    "hing": "hing"
+  },
+  "messages": {
+    "welcome_language": {
+      "en": "Welcome to Sakhi Khata.\nChoose your language:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்\nYou can also type Hinglish for Hindi.",
+      "hi": "सखी खाता में स्वागत है।\nअपनी भाषा चुनें:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்\nहिन्दी के लिए Hinglish भी लिख सकते हैं।",
+      "mr": "सखी खात्यात आपले स्वागत आहे.\nआपली भाषा निवडा:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்",
+      "bn": "সখী খাতায় স্বাগতম।\nআপনার ভাষা বেছে নিন:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்",
+      "ta": "சகி காத்தாவிற்கு வரவேற்கிறோம்.\nஉங்கள் மொழியைத் தேர்ந்தெடுக்கவும்:\n1 English\n2 हिन्दी\n3 मराठी\n4 বাংলা\n5 தமிழ்"
+    },
+    "voice_confirmation": {
+      "en": "I heard: “{text}”. Is that right? Reply YES or NO. Nothing has changed yet.",
+      "hi": "मैंने यह सुना: “{text}”। क्या यह सही है? हाँ या नहीं लिखें। अभी कोई बदलाव नहीं हुआ है।",
+      "mr": "मी हे ऐकले: “{text}”. हे बरोबर आहे का? होय किंवा नाही लिहा. अजून काहीही बदललेले नाही.",
+      "bn": "আমি শুনেছি: “{text}”। এটি কি ঠিক? হ্যাঁ বা না লিখুন। এখনও কিছু পরিবর্তন হয়নি।",
+      "ta": "நான் கேட்டது: “{text}”. இது சரியா? ஆம் அல்லது இல்லை என்று பதிலளிக்கவும். எதுவும் இன்னும் மாற்றப்படவில்லை."
+    },
+    "voice_repeat": {
+      "en": "I could not understand the voice note clearly. Please repeat it or type your message.",
+      "hi": "आवाज़ साफ़ समझ नहीं आई। कृपया फिर से बोलें या अपना संदेश लिखें।",
+      "mr": "आवाज स्पष्ट समजली नाही. कृपया पुन्हा बोला किंवा संदेश टाइप करा.",
+      "bn": "কথাটি স্পষ্ট বুঝতে পারিনি। আবার বলুন অথবা লিখে পাঠান।",
+      "ta": "குரல் செய்தி தெளிவாகப் புரியவில்லை. மீண்டும் பேசவும் அல்லது தட்டச்சு செய்யவும்."
+    },
+    "voice_failed": {
+      "en": "Voice is temporarily unavailable. Please type your message instead.",
+      "hi": "अभी आवाज़ की सुविधा उपलब्ध नहीं है। कृपया संदेश लिखें।",
+      "mr": "सध्या आवाजाची सुविधा उपलब्ध नाही. कृपया संदेश टाइप करा.",
+      "bn": "এখন ভয়েস সুবিধাটি পাওয়া যাচ্ছে না। অনুগ্রহ করে লিখে পাঠান।",
+      "ta": "குரல் வசதி தற்காலிகமாக கிடைக்கவில்லை. தயவுசெய்து தட்டச்சு செய்யவும்."
+    },
+    "lang_set": {
+      "en": "Language set to {language}.",
+      "hi": "भाषा {language} कर दी गई है।",
+      "mr": "भाषा {language} केली आहे.",
+      "bn": "ভাষা {language} করা হয়েছে।",
+      "ta": "மொழி {language} ஆக அமைக்கப்பட்டது."
+    }
+  },
+  "pay_templates": {
+    "pay_breakdown": {
+      "en": "Pay {period} (orders {orders})\n{tasks}\n{rejections}\n{adjustments}\nAccepted pay: ₹{gross}. Rework held: ₹{pending}. Deductions: ₹{deductions}. Advances: ₹{advances}. Net: ₹{net}.\n{approval}",
+      "hi": "भुगतान {period} (ऑर्डर {orders})\n{tasks}\n{rejections}\n{adjustments}\nस्वीकृत काम का भुगतान: ₹{gross}। दोबारा काम के लिए रुका: ₹{pending}। कटौती: ₹{deductions}। अग्रिम: ₹{advances}। बाकी: ₹{net}।\n{approval}",
+      "mr": "वेतन {period} (ऑर्डर {orders})\n{tasks}\n{rejections}\n{adjustments}\nमान्य कामाचे पैसे: ₹{gross}. पुन्हा कामासाठी थांबले: ₹{pending}. कपात: ₹{deductions}. आगाऊ: ₹{advances}. बाकी: ₹{net}.\n{approval}",
+      "bn": "পারিশ্রমিক {period} (অর্ডার {orders})\n{tasks}\n{rejections}\n{adjustments}\nগৃহীত কাজের টাকা: ₹{gross}। পুনরায় কাজের জন্য আটকে: ₹{pending}। কর্তন: ₹{deductions}। অগ্রিম: ₹{advances}। বাকি: ₹{net}।\n{approval}",
+      "ta": "ஊதியம் {period} (ஆர்டர்கள் {orders})\n{tasks}\n{rejections}\n{adjustments}\nஏற்றுக்கொண்ட வேலைக்கான தொகை: ₹{gross}. மறுபணிக்காக நிறுத்தியது: ₹{pending}. கழிவு: ₹{deductions}. முன்பணம்: ₹{advances}. மீதி: ₹{net}.\n{approval}"
+    },
+    "pay_task_line": {
+      "en": "{stage}: {accepted}/{pieces} accepted at ₹{rate} each = ₹{earned}; {rework} for rework (₹{pending} held).",
+      "hi": "{stage}: {pieces} में से {accepted} मंज़ूर, ₹{rate} प्रति पीस = ₹{earned}; {rework} दोबारा काम के लिए (₹{pending} रुका)।",
+      "mr": "{stage}: {pieces} पैकी {accepted} मान्य, प्रत्येकी ₹{rate} = ₹{earned}; {rework} पुन्हा कामासाठी (₹{pending} थांबले).",
+      "bn": "{stage}: {pieces}-এর মধ্যে {accepted} গৃহীত, প্রতিটি ₹{rate} = ₹{earned}; {rework} পুনরায় কাজের জন্য (₹{pending} আটকে)।",
+      "ta": "{stage}: {pieces}-இல் {accepted} ஏற்றுக்கொள்ளப்பட்டது, ஒவ்வொன்றும் ₹{rate} = ₹{earned}; {rework} மறுபணிக்கு (₹{pending} நிறுத்தப்பட்டது)."
+    },
+    "pay_rejection_line": {
+      "en": "{stage}: {pieces} piece(s) need rework. Reason: {reason}",
+      "hi": "{stage}: {pieces} पीस दोबारा ठीक करने हैं। कारण: {reason}",
+      "mr": "{stage}: {pieces} नग पुन्हा करायचे आहेत. कारण: {reason}",
+      "bn": "{stage}: {pieces}টি পণ্য আবার কাজ করতে হবে। কারণ: {reason}",
+      "ta": "{stage}: {pieces} பொருட்களை மறுபணி செய்ய வேண்டும். காரணம்: {reason}"
+    },
+    "pay_adjustment_line": {
+      "en": "{kind}: ₹{amount}. Reason: {reason}",
+      "hi": "{kind}: ₹{amount}। कारण: {reason}",
+      "mr": "{kind}: ₹{amount}. कारण: {reason}",
+      "bn": "{kind}: ₹{amount}। কারণ: {reason}",
+      "ta": "{kind}: ₹{amount}. காரணம்: {reason}"
+    },
+    "pay_advance": {"en": "Advance", "hi": "अग्रिम", "mr": "आगाऊ", "bn": "অগ্রিম", "ta": "முன்பணம்"},
+    "pay_deduction": {"en": "Deduction", "hi": "कटौती", "mr": "कपात", "bn": "কর্তন", "ta": "கழிவு"},
+    "pay_approval_pending": {
+      "en": "Approval is still pending. Approved by: {approvers}.",
+      "hi": "भुगतान की मंज़ूरी बाकी है। मंज़ूरी दी: {approvers}।",
+      "mr": "वेतनाची मंजुरी बाकी आहे. मंजुरी दिली: {approvers}.",
+      "bn": "অনুমোদন এখনও বাকি। অনুমোদন করেছেন: {approvers}।",
+      "ta": "ஒப்புதல் இன்னும் நிலுவையில் உள்ளது. ஒப்புதல் அளித்தவர்: {approvers}."
+    },
+    "pay_approval_approved": {
+      "en": "Approved/settled. Approved by: {approvers}.",
+      "hi": "भुगतान मंज़ूर/पूरा हुआ। मंज़ूरी दी: {approvers}।",
+      "mr": "वेतन मंजूर/पूर्ण झाले. मंजुरी दिली: {approvers}.",
+      "bn": "অনুমোদিত/সম্পন্ন। অনুমোদন করেছেন: {approvers}।",
+      "ta": "ஒப்புதல் அளிக்கப்பட்டது/முடிந்தது. ஒப்புதல் அளித்தவர்: {approvers}."
+    },
+    "pay_no_approver": {
+      "en": "No approval recorded yet", "hi": "अभी मंज़ूरी दर्ज नहीं",
+      "mr": "अजून मंजुरी नोंदलेली नाही", "bn": "এখনও অনুমোদন নথিভুক্ত হয়নি",
+      "ta": "இன்னும் ஒப்புதல் பதிவு செய்யப்படவில்லை"
+    },
+    "pay_no_tasks": {
+      "en": "No task lines recorded.", "hi": "काम का विवरण दर्ज नहीं।",
+      "mr": "कामाची नोंद नाही.", "bn": "কাজের বিবরণ নেই।",
+      "ta": "வேலை விவரம் பதிவு செய்யப்படவில்லை."
+    },
+    "pay_no_rejections": {
+      "en": "No quality rework recorded.", "hi": "गुणवत्ता के लिए दोबारा काम दर्ज नहीं।",
+      "mr": "गुणवत्तेसाठी पुन्हा काम नोंदलेले नाही.", "bn": "গুণমানের জন্য পুনরায় কাজ নথিভুক্ত নেই।",
+      "ta": "தர மறுபணி பதிவு செய்யப்படவில்லை."
+    },
+    "pay_no_adjustments": {
+      "en": "No deductions or advances recorded.", "hi": "कोई कटौती या अग्रिम दर्ज नहीं।",
+      "mr": "कपात किंवा आगाऊ रक्कम नोंदलेली नाही.", "bn": "কোনও কর্তন বা অগ্রিম নথিভুক্ত নেই।",
+      "ta": "கழிவு அல்லது முன்பணம் பதிவு செய்யப்படவில்லை."
+    },
+    "pay_main_deduction": {
+      "en": "a recorded deduction/advance", "hi": "दर्ज की गई कटौती/अग्रिम",
+      "mr": "नोंदवलेली कपात/आगाऊ रक्कम", "bn": "নথিভুক্ত কর্তন/অগ্রিম",
+      "ta": "பதிவுசெய்யப்பட்ட கழிவு/முன்பணம்"
+    },
+    "pay_main_rejection": {
+      "en": "rework is holding some pay", "hi": "कुछ भुगतान दोबारा काम के लिए रुका है",
+      "mr": "काही पैसे पुन्हा कामासाठी थांबले आहेत", "bn": "কিছু টাকা পুনরায় কাজের জন্য আটকে আছে",
+      "ta": "சில தொகை மறுபணிக்காக நிறுத்தப்பட்டுள்ளது"
+    },
+    "pay_main_none": {
+      "en": "no rework or deduction is recorded", "hi": "कोई दोबारा काम या कटौती दर्ज नहीं",
+      "mr": "पुन्हा काम किंवा कपात नोंदलेली नाही", "bn": "পুনরায় কাজ বা কর্তন নথিভুক্ত নেই",
+      "ta": "மறுபணி அல்லது கழிவு பதிவு செய்யப்படவில்லை"
+    },
+    "pay_voice_summary": {
+      "en": "Your net pay is ₹{net}. Main reason: {reason}. Deductions: ₹{deductions}.",
+      "hi": "आपका बाकी भुगतान ₹{net} है। मुख्य कारण: {reason}। कटौती ₹{deductions}।",
+      "mr": "तुमची बाकी रक्कम ₹{net} आहे. मुख्य कारण: {reason}. कपात ₹{deductions}.",
+      "bn": "আপনার বাকি টাকা ₹{net}। প্রধান কারণ: {reason}। কর্তন ₹{deductions}।",
+      "ta": "உங்கள் மீதித் தொகை ₹{net}. முக்கிய காரணம்: {reason}. கழிவு ₹{deductions}."
+    },
+    "pay_other_periods": {
+      "en": "Other recent periods/orders: {choices}. Reply with YYYY-MM or ORDER number.",
+      "hi": "अन्य हाल की अवधि/ऑर्डर: {choices}। YYYY-MM या ORDER नंबर लिखें।",
+      "mr": "इतर अलीकडील कालावधी/ऑर्डर: {choices}. YYYY-MM किंवा ORDER क्रमांक लिहा.",
+      "bn": "অন্যান্য সাম্প্রতিক সময়/অর্ডার: {choices}। YYYY-MM বা ORDER নম্বর লিখুন।",
+      "ta": "மற்ற சமீபத்திய காலம்/ஆர்டர்கள்: {choices}. YYYY-MM அல்லது ORDER எண்ணை அனுப்பவும்."
+    },
+    "pay_explainer_actions": {
+      "en": "1. Something looks wrong? Raise a concern\n2. Hear this again",
+      "hi": "1. कुछ गलत लग रहा है? चिंता दर्ज करें\n2. फिर से सुनें",
+      "mr": "1. काही चुकीचे वाटते? चिंता नोंदवा\n2. पुन्हा ऐका",
+      "bn": "1. কিছু ভুল মনে হচ্ছে? উদ্বেগ জানান\n2. আবার শুনুন",
+      "ta": "1. ஏதோ தவறாக உள்ளதா? கவலை தெரிவிக்கவும்\n2. மீண்டும் கேளுங்கள்"
+    },
+    "pay_no_payout": {
+      "en": "I couldn't find a payout for you yet. Your leader has not recorded a payout proposal.",
+      "hi": "अभी आपका भुगतान नहीं मिला। आपके लीडर ने भुगतान प्रस्ताव दर्ज नहीं किया है।",
+      "mr": "तुमचे वेतन अद्याप सापडले नाही. नेत्याने वेतन प्रस्ताव नोंदवलेला नाही.",
+      "bn": "এখনও আপনার পারিশ্রমিকের তথ্য নেই। নেতা পেমেন্ট প্রস্তাব নথিভুক্ত করেননি।",
+      "ta": "உங்களுக்கான ஊதியம் இன்னும் இல்லை. தலைவர் ஊதிய முன்மொழிவைப் பதிவு செய்யவில்லை."
+    },
+    "pay_concern_prompt": {
+      "en": "Please describe what seems wrong. This goes through the private concern channel to the mission officer.",
+      "hi": "क्या गलत लग रहा है, बताइए। यह निजी चिंता के रूप में मिशन अधिकारी तक जाएगी।",
+      "mr": "काय चुकीचे वाटते ते सांगा. ही खाजगी चिंता मिशन अधिकाऱ्यापर्यंत जाईल.",
+      "bn": "কী ভুল মনে হচ্ছে তা লিখুন। এটি ব্যক্তিগতভাবে মিশন কর্মকর্তার কাছে যাবে।",
+      "ta": "எது தவறாகத் தெரிகிறது என்று கூறுங்கள். இது தனிப்பட்ட முறையில் திட்ட அதிகாரியிடம் அனுப்பப்படும்."
+    },
+    "pay_concern_sent": {
+      "en": "Your private concern was sent to the mission officer.",
+      "hi": "आपकी निजी चिंता मिशन अधिकारी को भेज दी गई।",
+      "mr": "तुमची खाजगी चिंता मिशन अधिकाऱ्याला पाठवली.",
+      "bn": "আপনার ব্যক্তিগত উদ্বেগ মিশন কর্মকর্তার কাছে পাঠানো হয়েছে।",
+      "ta": "உங்கள் தனிப்பட்ட கவலை திட்ட அதிகாரிக்கு அனுப்பப்பட்டது."
+    },
+    "pay_choice_prompt": {
+      "en": "Reply 1 to raise a private concern or 2 to hear this explanation again.",
+      "hi": "निजी चिंता के लिए 1 या फिर से सुनने के लिए 2 लिखें।",
+      "mr": "खाजगी चिंता नोंदवण्यासाठी 1 किंवा पुन्हा ऐकण्यासाठी 2 लिहा.",
+      "bn": "ব্যক্তিগত উদ্বেগ জানাতে 1 অথবা আবার শুনতে 2 লিখুন।",
+      "ta": "தனிப்பட்ட கவலைக்கு 1 அல்லது மீண்டும் கேட்க 2 என்று பதிலளிக்கவும்."
+    }
+  },
+  "stage_names": {
+    "en": {"cutting": "cutting", "stitching": "stitching", "finishing": "finishing", "packing": "packing"},
+    "hi": {"cutting": "कटाई", "stitching": "सिलाई", "finishing": "फिनिशिंग", "packing": "पैकिंग"},
+    "mr": {"cutting": "कापणे", "stitching": "शिवणकाम", "finishing": "अंतिम काम", "packing": "पॅकिंग"},
+    "bn": {"cutting": "কাটা", "stitching": "সেলাই", "finishing": "শেষ কাজ", "packing": "প্যাকিং"},
+    "ta": {"cutting": "வெட்டுதல்", "stitching": "தையல்", "finishing": "இறுதிப்பணி", "packing": "பொதி செய்தல்"}
+  },
+  "tts_abbreviations": {
+    "en": {
+      "pcs": "pieces",
+      "pc": "piece",
+      "hr": "hour",
+      "hrs": "hours",
+      "rs": "rupees",
+      "inr": "rupees"
+    },
+    "hi": {
+      "pcs": "पीस",
+      "pc": "पीस",
+      "hr": "घंटे",
+      "hrs": "घंटे",
+      "rs": "रुपये",
+      "inr": "रुपये"
+    }
+  }
+}

@@ -5,13 +5,11 @@ from sqlalchemy import func, select
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-import auth, bootstrap, bot, db, events, media as mediafetch, svc, voice
+import auth, bootstrap, bot, db, events, i18n, media as mediafetch, svc, voice
 
 log = logging.getLogger("sakhi")
 DEV = auth.DEV
 bootstrap.ensure()                                       # tables + the SHG group + the owner phone from .env
-if not DEV and db.IS_SQLITE:
-    log.warning("DATABASE_URL is not set: using local SQLite. On Render this is wiped on every deploy. Attach a Postgres database.")
 if not DEV and not os.getenv("PUBLIC_URL"):
     log.warning("PUBLIC_URL is not set: Twilio webhook signature checks will fail and login cookies will not be Secure.")
 
@@ -26,11 +24,18 @@ async def _scheduler():
             log.exception("scheduler run failed")
         await asyncio.sleep(max(1, SCHED_MIN) * 60)
 
+async def _voice_cache_cleanup():
+    while True:
+        await asyncio.to_thread(voice.purge_tts_cache)
+        await asyncio.sleep(60)
+
 @contextlib.asynccontextmanager
 async def lifespan(app):
     task = asyncio.create_task(_scheduler()) if os.getenv("ENABLE_SCHEDULER", "1") == "1" and not DEV else None
+    voice_cleanup = asyncio.create_task(_voice_cache_cleanup())
     yield
     if task: task.cancel()
+    voice_cleanup.cancel()
 
 app = FastAPI(title="Sakhi Khata", lifespan=lifespan, docs_url="/docs" if DEV else None, redoc_url=None, openapi_url="/openapi.json" if DEV else None)
 HOME = {"buyer": "/app/buyer.html", "seller": "/app/seller.html", "leader": "/app/leader.html", "officer": "/app/officer.html"}
@@ -103,7 +108,8 @@ def me(u=Depends(auth.require())): return u
 def set_lang(b: dict, u=Depends(auth.require())):
     import i18n
     code = i18n.LANGS.get(str(b.get("lang", "")).lower())
-    if not code: raise HTTPException(422, "Language must be en, hi or hing")
+    if code not in i18n.LANGUAGE_CODES and code != "hing":
+        raise HTTPException(422, "Choose a supported language")
     svc.set_lang(u, code); return {"ok": True, "lang": code}
 @app.post("/api/me/consent")
 def consent(u=Depends(auth.require())): return svc.consent(u)
@@ -294,6 +300,16 @@ def l_cancel(oid: int, b: dict, u=L): return svc.cancel(u, oid, b.get("reason", 
 def l_members(u=L): return svc.members(u)
 @app.post("/api/leader/members")
 def l_add(b: dict, u=L): return svc.add_member(u, b.get("phone", ""), b.get("name", ""), b.get("skills", []), b.get("capacity", 0))
+@app.get("/api/leader/members/{member_id}/pay-explanation")
+def l_member_pay_explanation(member_id: int, order_id: int | None = None,
+                             period: str | None = None, u=L):
+    return svc.member_pay_explanation(u, member_id=member_id, order_id=order_id, period=period)
+@app.post("/api/leader/members/{member_id}/pay-adjustments")
+def l_record_pay_adjustment(member_id: int, b: dict, u=L):
+    return svc.record_member_pay_adjustment(
+        u, member_id, b.get("kind"), b.get("amount"), b.get("reason"),
+        order_id=b.get("order_id"), period=b.get("period"),
+    )
 
 @app.get("/api/leader/ratecards")
 def l_rc(u=L): return svc.ratecards_list(u)
@@ -336,6 +352,9 @@ def s_notice_seen(nid: int, u=M): return svc.member_ack_notice(u, nid)
 def s_leave(b: dict, u=M): return svc.member_request_leave(u, b.get("days"), b.get("reason", ""))
 @app.post("/api/seller/concern")
 def s_concern(b: dict, u=M): return svc.member_raise_concern(u, b.get("message", ""))
+@app.get("/api/seller/pay-explanation")
+def s_pay_explanation(order_id: int | None = None, period: str | None = None, u=M):
+    return svc.member_pay_explanation(u, order_id=order_id, period=period)
 @app.post("/api/seller/orders/{oid}/payout/approve")
 def s_approve(oid: int, u=M): return svc.approve_payout(u, oid)
 @app.post("/api/seller/orders/{oid}/dispute")
@@ -368,6 +387,15 @@ def cron_reminders(request: Request):                       # one endpoint for e
 def ledger_verify(u=Depends(auth.require("leader", "officer"))): return svc.LED.verify()
 
 # ---- WhatsApp (Twilio) ----
+@app.get("/whatsapp/voice/{key}")
+def whatsapp_voice(key: str, expires: int, sig: str):
+    path = voice.resolve_public_audio(key, expires, sig)
+    if not path:
+        raise HTTPException(404, "Voice reply expired or unavailable")
+    return FileResponse(path, media_type="audio/ogg", filename="reply.ogg",
+                        headers={"Cache-Control": "private, no-store"})
+
+
 def _twilio_ok(request, form):
     tok = os.getenv("TWILIO_AUTH_TOKEN")
     if not tok: return DEV                                  # production refuses unsigned webhooks
@@ -378,6 +406,8 @@ async def whatsapp(request: Request):
     form = await request.form()
     if not _twilio_ok(request, form): return Response("forbidden", status_code=403)
     frm, text, sid, media, failed = form.get("From", ""), form.get("Body", ""), form.get("MessageSid"), None, None
+    voice_input, voice_limit_checked = False, False
+    preferred_language = bot.language_for_sender(frm)
     if int(form.get("NumMedia", 0) or 0):
         url, ctype = form.get("MediaUrl0"), form.get("MediaContentType0", "")
         if ctype.startswith("image/"):                                              # a sample photo, or an order written by hand
@@ -388,11 +418,46 @@ async def whatsapp(request: Request):
             media = {"kind": "pdf", "text": pdf, "url": url, "ctype": ctype}
             if not pdf and not text: failed = "I received your PDF but could not read any text in it (it may be a scan). Please send a clear photo of the order, a voice note, or type the details."
         elif ctype.startswith("audio/") or ctype in ("application/ogg", "video/ogg"):
-            if not text: text = await voice.transcribe(url, ctype) or ""
-            media = {"kind": "voice", "url": url, "ctype": ctype}
-            if not text: failed = "Voice note received, but I could not understand it. Please type the message."
+            voice_input = True
+            media = {"kind": "voice", "ctype": ctype}
+            if not text and preferred_language:
+                try:
+                    voice_limit_checked = True
+                    if not voice.allow_voice_request(frm):
+                        failed = i18n.t("voice_failed", preferred_language)
+                    else:
+                        result = await voice.transcribe_with_confidence(url, ctype, preferred_language)
+                        if not result or not result.text or (
+                                result.confidence is not None and result.confidence <
+                                float(os.getenv("ASR_MIN_CONFIDENCE", "0.35"))):
+                            failed = i18n.t("voice_repeat", preferred_language)
+                        else:
+                            text = result.text
+                finally:
+                    await voice.delete_twilio_media(url)
+            elif not text:
+                await voice.delete_twilio_media(url)
+            else:
+                await voice.delete_twilio_media(url)
+            media["transcript"] = text if not failed else ""
         else: failed = "Sorry, I can read text, voice notes, photos and PDF files only."
-    reply = failed if failed else bot.handle(frm, text, sid, media)
-    return Response(f"<Response>{'<Message>' + escape(reply) + '</Message>' if reply else ''}</Response>", media_type="application/xml")
+    reply = failed if failed else await asyncio.to_thread(bot.handle, frm, text, sid, media)
+    audio_url = None
+    spoken_text = getattr(reply, "voice_text", None) if reply else None
+    should_speak = reply and not failed and preferred_language and (
+        voice_input or spoken_text or bot._pay_slip_request(text)
+    )
+    if should_speak:
+        language = preferred_language or "en"
+        if not voice_limit_checked:
+            voice_limit_checked = voice.allow_voice_request(frm)
+        if voice_limit_checked:
+            audio_url = await voice.create_public_audio_url(spoken_text or reply, language)
+    message_xml = ""
+    if reply:
+        body = f"<Body>{escape(reply)}</Body>"
+        attachment = f"<Media>{escape(audio_url)}</Media>" if audio_url else ""
+        message_xml = f"<Message>{body}{attachment}</Message>"
+    return Response(f"<Response>{message_xml}</Response>", media_type="application/xml")
 
 app.mount("/", StaticFiles(directory=pathlib.Path(__file__).parent.parent / "frontend", html=True), name="web")

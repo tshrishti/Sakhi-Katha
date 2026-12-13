@@ -4,6 +4,7 @@ from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
+import pay_explainer
 
 LED = db.DBLedger()
 QUORUM = int(os.getenv("PAYOUT_MEMBER_QUORUM", "2"))   # members who must approve besides the leader
@@ -679,6 +680,233 @@ def earnings(user):
                                 "disputes": disputes})
         return out
 
+
+def _period_for_timestamp(value):
+    # Payout records use epoch timestamps. The business period follows India Standard Time.
+    return time.strftime("%Y-%m", time.gmtime(float(value or 0) + 19800))
+
+
+def record_member_pay_adjustment(user, member_id, kind, amount, reason,
+                                 order_id=None, period=None):
+    """Leader records a reasoned member advance/deduction, audited in the append-only ledger."""
+    _leader_only(user)
+    if kind not in ("advance", "deduction"):
+        raise Err(422, "Adjustment type must be advance or deduction")
+    try:
+        amount = D(str(amount)).quantize(D("0.01"))
+    except Exception:
+        raise Err(422, "Adjustment amount must be a positive number")
+    if not amount.is_finite() or amount <= 0:
+        raise Err(422, "Adjustment amount must be a positive number")
+    reason = str(reason or "").strip()[:300]
+    if not reason:
+        raise Err(422, "Give a reason for this adjustment")
+    try:
+        member_id = int(member_id)
+        order_id = int(order_id) if order_id not in (None, "") else None
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid member and order")
+    period = str(period or "").strip()
+    if order_id is None:
+        try:
+            year, month = (int(part) for part in period.split("-"))
+            if len(period) != 7 or not 1 <= month <= 12 or not 2000 <= year <= 2100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise Err(422, "Use a pay period in YYYY-MM format or specify an order")
+    with db.S() as s:
+        member = s.get(db.User, member_id)
+        if not member or member.role != "seller" or member.group_id != user["group_id"] or not member.active:
+            raise Err(404, "Member not found in your group")
+        order = None
+        if order_id is not None:
+            order = s.get(db.Order, order_id)
+            if not order or order.group_id != user["group_id"]:
+                raise Err(404, "Order not found in your group")
+            assigned = any(
+                int(line.get("member", -1)) == member_id
+                for line in (order.data.get("plan") or {}).get("assignments", [])
+            )
+            has_pay_line = any(
+                int(line.get("member", -1)) == member_id
+                for line in _lines(order)
+            )
+            if not (assigned or has_pay_line):
+                raise Err(404, "Member has no pay record for this order")
+            period = _period_for_timestamp(order.data.get("payout_at") or order.created)
+        adjustment = db.MemberPayAdjustment(
+            group_id=user["group_id"], member_id=member_id, order_id=order_id,
+            period=period, kind=kind, amount=amount, reason=reason,
+            actor_id=user["id"], created=time.time(),
+        )
+        s.add(adjustment); s.flush()
+        LED.append(
+            "pay.adjustment_recorded",
+            {"adjustment_id": adjustment.id, "member_id": member_id,
+             "kind": kind, "amount": str(amount), "reason": reason, "period": period},
+            f"leader:{user['id']}", order_id=order_id, s=s,
+        )
+        s.commit()
+        return {"id": adjustment.id, "member_id": member_id, "kind": kind,
+                "amount": str(amount), "period": period, "order_id": order_id}
+
+
+def member_pay_explanation(user, member_id=None, order_id=None, period=None):
+    """Build a DB-backed explanation. Sellers can read themselves; leaders only their own group."""
+    if user["role"] not in ("seller", "leader"):
+        raise Err(403, "Only a member or group leader can view this pay breakdown")
+    if user["role"] == "seller":
+        if member_id not in (None, "", user["id"]):
+            raise Err(403, "Members can only view their own pay")
+        member_id = user["id"]
+    try:
+        member_id = int(member_id if member_id not in (None, "") else user["id"])
+        order_id = int(order_id) if order_id not in (None, "") else None
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid member or order")
+    with db.S() as s:
+        member = s.get(db.User, member_id)
+        if not member or member.role != "seller" or member.group_id != user["group_id"]:
+            raise Err(404, "Member not found in your group")
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"]
+        ).order_by(db.Order.id.desc())))
+        pay_orders = [
+            order for order in orders
+            if any(int(line.get("member", -1)) == member_id for line in _lines(order))
+        ]
+        if order_id is not None:
+            selected = [order for order in pay_orders if order.id == order_id]
+            if not selected:
+                raise Err(404, "No payout for this member and order")
+        else:
+            selected_period = str(period or "").strip()
+            if selected_period:
+                selected = [
+                    order for order in pay_orders
+                    if _period_for_timestamp(order.data.get("payout_at") or order.created) == selected_period
+                ]
+                if not selected:
+                    raise Err(404, "No payout recorded for that period")
+            elif pay_orders:
+                latest_period = _period_for_timestamp(
+                    pay_orders[0].data.get("payout_at") or pay_orders[0].created
+                )
+                selected = [
+                    order for order in pay_orders
+                    if _period_for_timestamp(order.data.get("payout_at") or order.created) == latest_period
+                ]
+                selected_period = latest_period
+            else:
+                return {"status": "no_payout", "member_id": member_id}
+        if order_id is not None:
+            selected_period = _period_for_timestamp(
+                selected[0].data.get("payout_at") or selected[0].created
+            )
+        adjustment_query = select(db.MemberPayAdjustment).where(
+            db.MemberPayAdjustment.group_id == user["group_id"],
+            db.MemberPayAdjustment.member_id == member_id,
+        )
+        if order_id is not None:
+            adjustment_query = adjustment_query.where(
+                db.MemberPayAdjustment.order_id == order_id
+            )
+        else:
+            adjustment_query = adjustment_query.where(
+                db.MemberPayAdjustment.period == selected_period
+            )
+        adjustments = list(s.scalars(adjustment_query.order_by(db.MemberPayAdjustment.id)))
+        adjustment_actors = {
+            row.id: s.get(db.User, row.actor_id) for row in adjustments
+        }
+        order_breakdowns = []
+        for order in selected:
+            approval_events = list(s.scalars(select(db.LedgerEvent).where(
+                db.LedgerEvent.order_id == order.id,
+                db.LedgerEvent.type == "payout.approval",
+            )))
+            approver_ids = set()
+            roles_by_id = {}
+            for event in approval_events:
+                try:
+                    role, ident = event.actor.split(":", 1)
+                    ident = int(ident)
+                except (AttributeError, ValueError):
+                    continue
+                if role in ("leader", "seller"):
+                    approver_ids.add(ident); roles_by_id[ident] = role
+            approvers = []
+            if approver_ids:
+                for approver in s.scalars(select(db.User).where(
+                        db.User.id.in_(approver_ids), db.User.group_id == user["group_id"])):
+                    approvers.append({
+                        "id": approver.id, "name": approver.name,
+                        "actor_role": roles_by_id.get(approver.id),
+                    })
+            quality_rows = []
+            for row in order.data.get("quality", []):
+                if int(row.get("member", -1)) != member_id:
+                    continue
+                actor = s.get(db.User, row.get("decided_by")) if row.get("decided_by") else None
+                quality_rows.append({
+                    **row,
+                    "source_language": (actor.preferred_language or actor.lang) if actor else None,
+                })
+            raw_order = {
+                "id": order.id, "status": order.status, "created": order.created,
+                "payout_at": order.data.get("payout_at"), "data": {
+                    **order.data, "quality": quality_rows,
+                },
+            }
+            order_adjustments = [
+                {"kind": row.kind, "amount": row.amount, "reason": row.reason,
+                 "source_language": ((adjustment_actors[row.id].preferred_language
+                                      or adjustment_actors[row.id].lang)
+                                     if adjustment_actors.get(row.id) else None)}
+                for row in adjustments
+                if row.order_id == order.id
+            ]
+            if order_id is None and order.id == selected[0].id:
+                order_adjustments.extend(
+                    {"kind": row.kind, "amount": row.amount, "reason": row.reason,
+                     "source_language": ((adjustment_actors[row.id].preferred_language
+                                          or adjustment_actors[row.id].lang)
+                                         if adjustment_actors.get(row.id) else None)}
+                    for row in adjustments if row.order_id is None
+                )
+            breakdown = pay_explainer.build_order_breakdown(
+                raw_order, member_id, order_adjustments, approvers
+            )
+            if breakdown:
+                order_breakdowns.append(breakdown)
+        period_name = selected_period
+        if order_id is not None:
+            period_name = f"Order #{order_id}"
+        breakdown = pay_explainer.build_period_breakdown(period_name, order_breakdowns)
+        if not breakdown:
+            return {"status": "no_payout", "member_id": member_id}
+        if order_id is None:
+            other_periods = []
+            grouped = {}
+            for row in pay_orders:
+                key = _period_for_timestamp(row.data.get("payout_at") or row.created)
+                grouped.setdefault(key, []).append(row.id)
+            for key, ids in sorted(grouped.items(), reverse=True):
+                if key == selected_period:
+                    continue
+                other_periods.append(f"{key} (orders {', '.join('#' + str(oid) for oid in ids[:3])})")
+                if len(other_periods) == 3:
+                    break
+        else:
+            other_periods = []
+        breakdown["other_periods"] = ", ".join(other_periods) or "-"
+        translated = pay_explainer.translated_reasons(breakdown, user.get("lang") or "en")
+        message, voice_summary = pay_explainer.render_breakdown(
+            breakdown, user.get("lang") or "en", translated
+        )
+        return {"status": "ok", "member_id": member_id, "period": selected_period,
+                "breakdown": breakdown, "message": message, "voice_summary": voice_summary}
+
 def seller_home(user, now=None):
     """Build the member's private live summary from her own tasks, pay lines and ledger events."""
     if user["role"] != "seller": raise Err(403, "Only a member can view this dashboard")
@@ -1003,7 +1231,7 @@ def escalate_overdue(minutes=None):
 # ---- language, WhatsApp self-registration, owner role switch ----
 def set_lang(user, lang):
     with db.S() as s:
-        u = s.get(db.User, user["id"]); u.lang = lang
+        u = s.get(db.User, user["id"]); u.lang = lang; u.preferred_language = lang
         LED.append("user.language_changed", {"lang": lang}, f"{user['role']}:{user['id']}", s=s)
         s.commit()
 
@@ -1363,7 +1591,8 @@ def register_self(phone, name, role, skill=None, lang="en"):
         if not g: raise Err(409, "No group exists yet")
         member = role == "seller"
         u = db.User(phone=p, name=(str(name).strip()[:40] or "Guest"), role="seller" if member else "buyer", group_id=g.id if member else None,
-                    skills=[skill] if (member and skill) else [], capacity=30 if member else 0, consent_at=time.time(), lang=lang)
+                    skills=[skill] if (member and skill) else [], capacity=30 if member else 0, consent_at=time.time(),
+                    lang=lang, preferred_language=lang)
         s.add(u); s.flush(); LED.append("consent.recorded", {"purpose": "order processing and earnings records", "via": "whatsapp"}, f"{u.role}:{u.id}", s=s); s.commit()
         return {"id": u.id, "name": u.name, "role": u.role}
 
@@ -1413,7 +1642,8 @@ def resolve_join_request(user, request_id, approve):
         if existing: raise Err(409, "That phone number is already registered")
         if approve:
             member = db.User(phone=request.phone, name=request.name, role="seller", group_id=request.group_id,
-                             skills=[request.skill] if request.skill else [], capacity=30, active=True, lang=request.lang)
+                             skills=[request.skill] if request.skill else [], capacity=30, active=True, lang=request.lang,
+                             preferred_language=request.lang)
             s.add(member); s.flush()
             member_state = s.get(db.ChatState, request.phone) or db.ChatState(
                 phone=request.phone, updated_at=time.time()
