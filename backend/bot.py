@@ -163,7 +163,12 @@ def _leader(u, t, w, media):
     if c == "accept": v = svc.accept_quote(u, _id(w)); return f"Recorded: the buyer accepted order #{v['id']} at Rs {v['quote']}. Send PLAN {v['id']}."
     if c == "orders": return "\n".join(_fmt(v) for v in svc.my_orders(u)[:8]) or "No orders."
     if c == "checklist": return _checklist(u, w, t)
-    if c == "quote": v = svc.quote(u, _id(w), w[2] if len(w) > 2 else None); return f"Quote Rs {v['quote']} sent. Floor price is Rs {v['price']['per_unit']['floor']}. At the buyer's offer the women earn Rs {v['price']['effective_hourly_at_offer']}/hr."
+    if c == "quote":
+        reason = " ".join(w[4:]) if len(w) > 4 and w[3].lower() == "reason" else None
+        v = svc.quote(u, _id(w), w[2] if len(w) > 2 else None, reason)
+        return (f"Quote Rs {v['quote']} sent. Floor price is Rs {v['price']['per_unit']['floor']}. "
+                f"Estimated average effective hourly earning at the buyer's offer: "
+                f"Rs {v['price']['effective_hourly_at_offer']}/hr.")
     if c == "plan":
         v = svc.plan(u, _id(w)); a = v["plan"]
         return "\n".join(f"{x['name']}: {x['stage']} x{x['units']}" for x in a["assignments"]) + ("\nRISK: " + "; ".join(a["issues"]) if a["issues"] else "") + f"\nSend START {v['id']} to approve."

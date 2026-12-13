@@ -285,7 +285,8 @@ STATUS = {
 def t(key, lang, **kw):
     config_messages = LANGUAGE_CONFIG.get("messages", {})
     if key in config_messages:
-        template = config_messages[key].get(lang or "en") or config_messages[key]["en"]
+        language = "hi" if lang == "hing" and "hi" in config_messages[key] else lang
+        template = config_messages[key].get(language or "en") or config_messages[key]["en"]
     else:
         d = M[key]
         if lang == "hing" and key in LANGUAGE_CONFIG.get("pay_templates", {}):

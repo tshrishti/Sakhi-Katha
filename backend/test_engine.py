@@ -1,11 +1,44 @@
 from decimal import Decimal as D
 import engine as E
 import fixtures
+import i18n
 
 def test_price_floor_and_underpay():
     p = E.price_check(200, 38, 40, 50, 8, 10, 60)
     assert p["per_unit"]["floor"] == "84.74" and p["loss_making"]
-    assert p["effective_hourly_at_offer"] == "33.00"
+    assert p["below_floor"] and p["per_unit"]["shortfall"] == "24.74"
+    assert p["order_total"]["shortfall"] == "4948.00"
+    assert p["effective_hourly_at_offer"] == "18.76"
+
+def test_price_guardrail_floor_boundary_and_effective_hourly_estimate():
+    at_floor = E.price_check(1, 38, 40, 50, 8, 10, "84.74")
+    below = E.price_check(1, 38, 40, 50, 8, 10, "84.73")
+    above = E.price_check(1, 38, 40, 50, 8, 10, "84.75")
+    assert not at_floor["below_floor"] and at_floor["per_unit"]["shortfall"] == "0.00"
+    assert at_floor["effective_hourly_at_offer"] == "49.99"
+    assert below["below_floor"] and below["per_unit"]["shortfall"] == "0.01"
+    assert not above["below_floor"]
+
+def test_price_guardrail_messages_are_complete_in_all_supported_languages():
+    expected = {
+        "en": "Price alert", "hi": "ऑर्डर", "mr": "ऑर्डर", "bn": "অর্ডার",
+        "ta": "ஆர்டர்",
+    }
+    values = {
+        "order": 7, "product": "Cloth bag", "quantity": 10,
+        "price_label": "offer", "offered": "60.00", "material": "38.00",
+        "labour": "33.33", "overhead": "5.71", "margin": "7.70",
+        "floor": "84.74", "shortfall": "24.74", "order_shortfall": "247.40",
+        "effective_hourly": "18.76", "target_hourly": "50",
+    }
+    for language, opening in expected.items():
+        message = i18n.t("price_guardrail_alert", language, **values)
+        assert message.startswith(opening)
+        assert "84.74" in message and "24.74" in message and "18.76" in message
+    assert i18n.t("price_override_prompt", "hing", floor="84.74",
+                  shortfall="24.74", order_shortfall="247.40") == i18n.t(
+                      "price_override_prompt", "hi", floor="84.74",
+                      shortfall="24.74", order_shortfall="247.40")
 
 def test_allocation_conserves_units_and_flags_overload():
     d = fixtures.DATA

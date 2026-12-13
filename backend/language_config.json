@@ -130,6 +130,35 @@
       "mr": "भाषा {language} केली आहे.",
       "bn": "ভাষা {language} করা হয়েছে।",
       "ta": "மொழி {language} ஆக அமைக்கப்பட்டது."
+    },
+    "price_guardrail_alert": {
+      "en": "Price alert for order #{order} ({product}, {quantity} pieces): {price_label} ₹{offered}/piece is below the ₹{floor} floor. Materials ₹{material}, labor ₹{labour}, overhead ₹{overhead}, minimum margin ₹{margin} per piece. Shortfall: ₹{shortfall}/piece (₹{order_shortfall} total). Estimated average effective hourly earning: ₹{effective_hourly}/hour vs fair-wage target ₹{target_hourly}/hour. Review the Pricing tab. The buyer has not been rejected.",
+      "hi": "ऑर्डर #{order} ({product}, {quantity} पीस) के लिए कीमत चेतावनी: {price_label} ₹{offered}/पीस, ₹{floor} की न्यूनतम कीमत से कम है। प्रति पीस सामग्री ₹{material}, मेहनताना ₹{labour}, खर्च ₹{overhead}, न्यूनतम समूह मार्जिन ₹{margin}। कमी: ₹{shortfall}/पीस (कुल ₹{order_shortfall})। अनुमानित औसत प्रति घंटा कमाई ₹{effective_hourly}, उचित मेहनताना लक्ष्य ₹{target_hourly}/घंटा। Pricing टैब देखें। खरीदार को मना नहीं किया गया है।",
+      "mr": "ऑर्डर #{order} ({product}, {quantity} नग) किंमत सूचना: {price_label} ₹{offered}/नग, ₹{floor} किमान किमतीपेक्षा कमी आहे. प्रति नग साहित्य ₹{material}, मजुरी ₹{labour}, खर्च ₹{overhead}, किमान गट नफा ₹{margin}. तूट: ₹{shortfall}/नग (एकूण ₹{order_shortfall}). अंदाजे सरासरी तासाचे उत्पन्न ₹{effective_hourly}, योग्य मजुरीचे लक्ष्य ₹{target_hourly}/तास. Pricing टॅब पहा. खरेदीदाराला नकार दिलेला नाही.",
+      "bn": "অর্ডার #{order} ({product}, {quantity}টি) মূল্য সতর্কতা: {price_label} ₹{offered}/টি, ₹{floor} ন্যূনতম দামের নিচে। প্রতি পিসে উপকরণ ₹{material}, শ্রম ₹{labour}, খরচ ₹{overhead}, ন্যূনতম গোষ্ঠী মার্জিন ₹{margin}। ঘাটতি: ₹{shortfall}/টি (মোট ₹{order_shortfall})। আনুমানিক গড় ঘণ্টাপ্রতি আয় ₹{effective_hourly}, ন্যায্য মজুরির লক্ষ্য ₹{target_hourly}/ঘণ্টা। Pricing ট্যাব দেখুন। ক্রেতাকে প্রত্যাখ্যান করা হয়নি।",
+      "ta": "ஆர்டர் #{order} ({product}, {quantity} பொருட்கள்) விலை எச்சரிக்கை: {price_label} ₹{offered}/பொருள், ₹{floor} குறைந்தபட்ச விலைக்குக் கீழே உள்ளது. ஒவ்வொரு பொருளுக்கும் பொருட்செலவு ₹{material}, உழைப்பு ₹{labour}, மேல்செலவு ₹{overhead}, குறைந்தபட்ச குழு லாபம் ₹{margin}. குறைவு: ₹{shortfall}/பொருள் (மொத்தம் ₹{order_shortfall}). கணிக்கப்பட்ட சராசரி மணிநேர வருமானம் ₹{effective_hourly}, நியாயமான ஊதிய இலக்கு ₹{target_hourly}/மணி. Pricing தாவலைப் பார்க்கவும். வாங்குபவர் நிராகரிக்கப்படவில்லை."
+    },
+    "price_buyer_offer": {
+      "en": "Buyer offer", "hi": "खरीदार की पेशकश", "mr": "खरेदीदाराची ऑफर",
+      "bn": "ক্রেতার প্রস্তাব", "ta": "வாங்குபவரின் விலை"
+    },
+    "price_leader_quote": {
+      "en": "Leader quote", "hi": "लीडर का कोट", "mr": "नेत्याचा कोट",
+      "bn": "নেতার কোট", "ta": "தலைவரின் விலை"
+    },
+    "price_override_prompt": {
+      "en": "This quote is ₹{shortfall} per piece below the ₹{floor} floor (₹{order_shortfall} total). If the group decides to proceed, please give a reason for the override.",
+      "hi": "यह कोट ₹{floor} की न्यूनतम कीमत से ₹{shortfall}/पीस (कुल ₹{order_shortfall}) कम है। यदि समूह आगे बढ़ने का निर्णय लेता है, तो कृपया छूट का कारण लिखें।",
+      "mr": "हा कोट ₹{floor} किमान किमतीपेक्षा ₹{shortfall}/नग (एकूण ₹{order_shortfall}) कमी आहे. गटाने पुढे जाण्याचे ठरवल्यास, कृपया अपवादाचे कारण द्या.",
+      "bn": "এই কোট ₹{floor} ন্যূনতম দামের চেয়ে প্রতি পিসে ₹{shortfall} (মোট ₹{order_shortfall}) কম। দল এগিয়ে যাওয়ার সিদ্ধান্ত নিলে, অনুগ্রহ করে ছাড়ের কারণ দিন।",
+      "ta": "இந்த விலை ₹{floor} குறைந்தபட்ச விலையைவிட ஒரு பொருளுக்கு ₹{shortfall} (மொத்தம் ₹{order_shortfall}) குறைவு. குழு தொடர முடிவு செய்தால், விலக்கு அளிப்பதற்கான காரணத்தைத் தரவும்."
+    },
+    "price_override_reason_again": {
+      "en": "Please send a reason of 1 to 300 characters, or reply 9 to leave the quote unsent.",
+      "hi": "कृपया 1 से 300 अक्षरों में कारण लिखें, या कोट भेजे बिना छोड़ने के लिए 9 लिखें।",
+      "mr": "कृपया 1 ते 300 अक्षरांत कारण द्या, किंवा कोट न पाठवण्यासाठी 9 लिहा.",
+      "bn": "অনুগ্রহ করে ১ থেকে ৩০০ অক্ষরের মধ্যে কারণ লিখুন, অথবা কোট না পাঠাতে ৯ লিখুন।",
+      "ta": "1 முதல் 300 எழுத்துகளுக்குள் காரணத்தை அனுப்பவும், அல்லது விலையை அனுப்பாமல் இருக்க 9 என்று பதிலளிக்கவும்."
     }
   },
   "pay_templates": {

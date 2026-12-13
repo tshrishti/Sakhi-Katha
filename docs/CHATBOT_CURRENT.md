@@ -15,6 +15,22 @@ Twilio posts WhatsApp messages to `/whatsapp` in `backend/main.py`. The webhook 
 
 The conversational order path accumulates text/transcripts/OCR, invokes `llm.extract_details`, and asks for product, quantity, offered price, and delivery days. `llm.py` uses Groq when configured and falls back to `engine.parse_order`; `defaults.py` and `ratecards.py` define known products and their pricing templates. The current guided product-missing step accepts arbitrary text. Existing buyers are asked for a buyer name again.
 
+## Price guardrails (Phase 3)
+
+When a buyer submits an offer below the group's floor, active group leaders
+receive a WhatsApp warning with the per-piece cost breakdown, shortfall, and
+estimated average effective hourly earning. A leader creating an order on
+WhatsApp sees the deterministic price and feasibility check before choosing an
+action. The hourly figure is an average based on the product's configured
+total labor minutes; the current model has no stage-specific time estimates.
+
+A leader can quote below floor only with a reason. The guided WhatsApp quote
+flow asks for the reason; the direct command form is
+`QUOTE <order> <price> REASON <reason>`. Without a reason, no quote is sent.
+The leader alert and Pricing-tab view remain available for review, and a
+reasoned override is recorded in the existing append-only ledger. Buyers do
+not receive the internal cost breakdown and are not automatically rejected.
+
 ## Localization and outbound messages
 
 New users are offered English, Hindi, Marathi, Bengali, and Tamil; Hinglish input is treated as Hindi. The language list and provider codes are read from `backend/language_config.json`. `db.User.preferred_language` is added/backfilled from the existing `lang` column, and language changes keep both fields synchronized for compatibility. Legacy status, task, and reminder templates still live in `i18n.py`; Marathi, Bengali, and Tamil coverage for those legacy flows is not complete in this phase.
@@ -44,4 +60,4 @@ Each explanation ends with `1` to raise a private concern or `2` to hear it agai
 
 `db.py` defines users, groups, orders, ledger events, OTPs, guided `convos`, rate cards, and the member pay-adjustment table. Startup `bootstrap.ensure()` creates tables, including the new adjustment table, for SQLite and PostgreSQL; no separate migration runner is present. `svc.py` enforces authorization and uses the append-only ledger; buyers receive a restricted order view. `backend/test_app.py`, `backend/test_engine.py`, `backend/test_pay_explainer.py`, and `backend/conftest.py` provide the test suite and a test-only seeded world. Provider calls are replaced with fakes in focused tests. The webhook signature is mandatory when a Twilio token is configured outside development.
 
-Current reliability gaps relevant to later phases: weak rule-based multilingual order parsing, no complete five-language legacy message catalog, process-local webhook idempotency, and live ASR/TTS availability depends on each language's configured provider pipeline. Buyer-side enhancements and price guardrail overrides are not part of Phase 2.
+Current reliability gaps relevant to later phases: weak rule-based multilingual order parsing, no complete five-language legacy message catalog, process-local webhook idempotency, live ASR/TTS availability depends on each language's configured provider pipeline, and effective hourly price estimates are not individualized by stage/member. Buyer-side enhancements are not part of Phase 3.

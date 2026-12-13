@@ -1,5 +1,5 @@
 """Business rules shared by the REST dashboards and the WhatsApp bot. Every function checks the caller's role and scope."""
-import hashlib, math, os, time
+import hashlib, logging, math, os, time
 from decimal import Decimal as D
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
@@ -7,6 +7,7 @@ import defaults, ratecards
 import pay_explainer
 
 LED = db.DBLedger()
+log = logging.getLogger("sakhi.service")
 QUORUM = int(os.getenv("PAYOUT_MEMBER_QUORUM", "2"))   # members who must approve besides the leader
 ALL_STAGES = list(dict.fromkeys(st["name"] for t in defaults.TEMPLATES.values() for st in t["stages"]))
 def _card(o):
@@ -48,6 +49,28 @@ def _order(s, oid, user):
 def _tell(s, group_id, role, text):
     for u in s.scalars(select(db.User).where(db.User.group_id == group_id, db.User.role == role, db.User.active == True)):  # noqa: E712
         notify.send(u.phone, text)
+
+def _price_guardrail_alert(s, group_id, order_id, product, quantity, analysis, price_label_key):
+    p = analysis
+    leaders = list(s.scalars(select(db.User).where(
+        db.User.group_id == group_id, db.User.role == "leader", db.User.active == True)))  # noqa: E712
+    if not leaders:
+        log.warning("Price guardrail alert has no active group leader")
+    for leader in leaders:
+        lang = leader.preferred_language or leader.lang or "en"
+        sent = notify.send(leader.phone, i18n.t(
+            "price_guardrail_alert", lang,
+            order=order_id, product=product, quantity=quantity,
+            price_label=i18n.t(price_label_key, lang), offered=p["offered"],
+            material=p["per_unit"]["material"], labour=p["per_unit"]["labour"],
+            overhead=p["per_unit"]["overhead"], margin=p["per_unit"]["minimum_margin"],
+            floor=p["per_unit"]["floor"], shortfall=p["per_unit"]["shortfall"],
+            order_shortfall=p["order_total"]["shortfall"],
+            effective_hourly=p["effective_hourly_at_offer"], target_hourly=p["target_hourly"],
+        ))
+        if not sent:
+            log.warning("Price guardrail WhatsApp alert delivery failed")
+
 def _queue_action(s, user, kind, oid, key, args, title_key, title_args=None, remind=False):
     """Persist a recipient-specific WhatsApp choice before sending its prompt."""
     state = s.get(db.ChatState, user.phone) or db.ChatState(
@@ -481,6 +504,11 @@ def submit_order(user, group_id, text, pre=None):
         o = db.Order(group_id=g.id, buyer_id=user["id"], status="submitted", created=time.time(), data=data)
         data["product_key"] = defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
         data["rate_card"] = ratecards.active(s, g.id, data["product_key"])
+        try:
+            price = E.price_check(od["qty"], **data["rate_card"]["cost"],
+                                  offered=od["offered_price"])
+        except (ArithmeticError, TypeError, ValueError):
+            raise Err(422, "Enter a positive quantity and a valid offered price")
         s.add(o); s.flush(); _log(s, o, "order.submitted", user, {**od, "rate_card": {"product": data["rate_card"]["product"], "version": data["rate_card"]["version"]}}); s.commit()
         if user["role"] != "leader":
             leaders = s.scalars(select(db.User).where(
@@ -492,6 +520,11 @@ def submit_order(user, group_id, text, pre=None):
                     "qty": od["qty"], "product": od.get("product") or defaults.DEFAULT_PRODUCT,
                     "price": od["offered_price"], "days": od["deadline_days"],
                 }, "action_title_order")
+            if price["below_floor"]:
+                _price_guardrail_alert(
+                    s, g.id, o.id, data["rate_card"]["product"], od["qty"], price,
+                    "price_buyer_offer",
+                )
         return _view(s, o, user)
 def my_orders(user):
     with db.S() as s:
@@ -524,17 +557,66 @@ def _options(od, rc, p, ms, dec, a):
     if not ms: return [{"kind": "recruit", "label": "No members are available in the group. Add or reactivate a member first."}]
     return E.feasibility_options(od["qty"], rc["stages"], [{"id": m.id, "name": m.name, "skills": m.skills or [], "capacity": m.capacity or 1} for m in ms],
                                  od["deadline_days"], p["per_unit"]["floor"], od["offered_price"])
-def quote(user, oid, counter=None):
+def quote(user, oid, counter=None, override_reason=None, guardrail_alert=True):
+    _leader_only(user)
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "submitted", "quoted"); od = o.data["order"]
-        _snapshot(s, o); p = E.price_check(od["qty"], **_card(o)["cost"], offered=od["offered_price"])      # price on the group's latest approved card, then pin it
-        try: c = str(counter if counter not in (None, "") else p["suggested_counter"]); assert float(c) > 0
-        except Exception: raise Err(422, "Counter price must be a positive number")
-        _set(o, "quoted", price=p, quote=c); _log(s, o, "quote.sent", user, {"quote": c, "floor": p["per_unit"]["floor"], "rate_card_version": _card(o)["version"], "product": _card(o)["product"]}); s.commit()
+        _snapshot(s, o)
+        card = _card(o)
+        p = E.price_check(od["qty"], **card["cost"], offered=od["offered_price"])
+        try:
+            proposed = D(str(counter if counter not in (None, "") else p["suggested_counter"]))
+            if not proposed.is_finite() or proposed <= 0:
+                raise ValueError()
+        except (ArithmeticError, TypeError, ValueError):
+            raise Err(422, "Counter price must be a positive number")
+
+        quote_price = E.price_check(od["qty"], **card["cost"], offered=proposed)
+        reason = str(override_reason or "").strip()
+        override = None
+        if quote_price["below_floor"]:
+            if guardrail_alert:
+                _price_guardrail_alert(
+                    s, o.group_id, o.id, card["product"], od["qty"], quote_price,
+                    "price_leader_quote",
+                )
+            if not reason:
+                raise Err(428, i18n.t(
+                    "price_override_prompt", _lang(s, user["id"]),
+                    floor=quote_price["per_unit"]["floor"],
+                    shortfall=quote_price["per_unit"]["shortfall"],
+                    order_shortfall=quote_price["order_total"]["shortfall"],
+                ))
+            if len(reason) > 300:
+                raise Err(422, "Override reason must be 300 characters or fewer")
+            override = {
+                "quote": str(proposed), "floor": quote_price["per_unit"]["floor"],
+                "shortfall_per_piece": quote_price["per_unit"]["shortfall"],
+                "shortfall_total": quote_price["order_total"]["shortfall"],
+                "effective_hourly_estimate": quote_price["effective_hourly_at_offer"],
+                "reason": reason, "actor_id": user["id"], "created": time.time(),
+            }
+
+        _set(o, "quoted", price=p, quote=str(proposed), guardrail_override=override)
+        _log(s, o, "quote.sent", user, {
+            "quote": str(proposed), "floor": p["per_unit"]["floor"],
+            "rate_card_version": card["version"], "product": card["product"],
+        })
+        if override:
+            LED.append("price.guardrail_overridden", {
+                "order_id": o.id, "product": card["product"],
+                "rate_card_version": card["version"], "quote": str(proposed),
+                "floor": override["floor"],
+                "shortfall_per_piece": override["shortfall_per_piece"],
+                "shortfall_total": override["shortfall_total"],
+                "effective_hourly_estimate": override["effective_hourly_estimate"],
+                "reason": reason,
+            }, f"leader:{user['id']}", o.id, s=s)
+        s.commit()
         b = s.get(db.User, o.buyer_id)
-        total = format(D(str(c)) * D(str(od["qty"])), "f").rstrip("0").rstrip(".")
+        total = format(proposed * D(str(od["qty"])), "f").rstrip("0").rstrip(".")
         _queue_action(s, b, "quote", o.id, "quote_action",
-                      {"order": o.id, "price": c, "total": total}, "action_title_quote")
+                      {"order": o.id, "price": str(proposed), "total": total}, "action_title_quote")
         return _view(s, o, user)
 def plan(user, oid):
     with db.S() as s:
@@ -1552,6 +1634,41 @@ def leader_price_calculate(user, product, qty, offered):
         card = ratecards.active(s, user["group_id"], product_key)
         price = E.price_check(qty, **card["cost"], offered=offered)
         return {"product": card["product"], "version": card["version"], "price": price}
+
+def leader_pricing_guardrails(user):
+    _leader_only(user)
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"],
+            db.Order.status.in_(("submitted", "quoted")),
+        ).order_by(db.Order.id.desc())))
+        flagged = []
+        for order in orders:
+            order_data = order.data or {}
+            details = order_data.get("order") or {}
+            card = order_data.get("rate_card") or ratecards.default_card(
+                order_data.get("product_key") or defaults.DEFAULT_PRODUCT
+            )
+            quantity = int(details.get("qty") or 0)
+            if quantity < 1:
+                continue
+            offered = E.price_check(
+                quantity, **card["cost"], offered=details.get("offered_price")
+            )
+            quote = order_data.get("quote")
+            quoted = E.price_check(quantity, **card["cost"], offered=quote) if quote else None
+            if not offered["below_floor"] and not (quoted and quoted["below_floor"]):
+                continue
+            flagged.append({
+                "order_id": order.id, "status": order.status,
+                "product": card["product"], "quantity": quantity,
+                "buyer_offer": offered, "quote": str(quote) if quote else None,
+                "quote_analysis": quoted,
+                "buyer_offer_below_floor": offered["below_floor"],
+                "quote_below_floor": bool(quoted and quoted["below_floor"]),
+                "override_reason": (order_data.get("guardrail_override") or {}).get("reason"),
+            })
+        return flagged
 
 def member_raise_concern(user, message):
     if user["role"] != "seller": raise Err(403, "Only members can raise a concern")

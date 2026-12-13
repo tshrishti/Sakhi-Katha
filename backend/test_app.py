@@ -1,5 +1,6 @@
 import asyncio, time, db
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 import fixtures, bot, bootstrap, svc, auth
 
 LEADER, BUYER, OFFICER, SELLER = "+919000000001", "+919000000002", "+919000000009", "+919000000100"
@@ -39,6 +40,78 @@ def test_full_lifecycle_with_quorum_and_scoping(world):
     assert s2.post(f"/api/seller/orders/{oid}/payout/approve").json()["status"] == "settled"          # leader + 2 members
     assert l.get("/api/ledger/verify").json()["valid"]
     assert world.login("+919000000102").get("/api/leader/orders").status_code == 403   # a member is not a leader
+
+def test_price_guardrail_alerts_leaders_and_requires_audited_override(world):
+    buyer, leader = world.login(BUYER), world.login(LEADER)
+    group_id = buyer.get("/api/buyer/groups").json()[0]["id"]
+    submitted = buyer.post("/api/buyer/orders", json={"group_id": group_id, "text": ORDER})
+    assert submitted.status_code == 200
+    order_id = submitted.json()["id"]
+    assert "price" not in submitted.json() and "rate_card" not in submitted.json()
+    assert any("Price alert" in item["text"] and "Shortfall: ₹24.74/piece" in item["text"]
+               for item in world.sent if item["phone"] == LEADER)
+
+    guardrails = leader.get("/api/leader/pricing/guardrails")
+    assert guardrails.status_code == 200
+    row = next(item for item in guardrails.json() if item["order_id"] == order_id)
+    assert row["buyer_offer_below_floor"]
+    assert row["buyer_offer"]["order_total"]["shortfall"] == "4948.00"
+    assert buyer.get("/api/leader/pricing/guardrails").status_code == 403
+
+    rejected_quote = leader.post(
+        f"/api/leader/orders/{order_id}/quote", json={"counter": "60"}
+    )
+    assert rejected_quote.status_code == 428
+    assert "reason" in rejected_quote.json()["detail"].lower()
+    assert buyer.get("/api/buyer/orders").json()[0]["status"] == "submitted"
+    with db.S() as session:
+        assert session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).first() is None
+
+    accepted_quote = leader.post(
+        f"/api/leader/orders/{order_id}/quote",
+        json={"counter": "60", "override_reason": "Buyer relationship exception"},
+    )
+    assert accepted_quote.status_code == 200
+    assert accepted_quote.json()["quote"] == "60"
+    with db.S() as session:
+        event = session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).one()
+        assert event.payload["reason"] == "Buyer relationship exception"
+        assert event.payload["shortfall_total"] == "4948.00"
+    assert svc.LED.verify()["valid"]
+    at_floor = leader.post(
+        f"/api/leader/orders/{order_id}/quote", json={"counter": "84.74"}
+    )
+    assert at_floor.status_code == 200 and at_floor.json()["quote"] == "84.74"
+    assert all("minimum margin" not in item["text"].lower()
+               for item in world.sent if item["phone"] == BUYER)
+
+def test_whatsapp_quote_override_prompts_for_reason(world):
+    place()
+    say("leader", "menu")
+    detail = say("leader", "1")
+    assert "Shortfall: ₹24.74 per piece" in detail
+    assert "What would you like to do?" in detail
+    assert "price per piece" in say("leader", "2")
+    assert "Send the quote" in say("leader", "60")
+    prompt = say("leader", "1")
+    assert "reason for the override" in prompt.lower()
+    sent = say("leader", "Agreed to preserve the buyer relationship")
+    assert "Quote of ₹60" in sent
+    assert svc.LED.verify()["valid"]
+
+def test_whatsapp_quote_command_accepts_reasoned_under_floor_quote(world):
+    place()
+    reply = say("leader", "QUOTE 1 60 REASON buyer relationship exception")
+    assert "Quote Rs 60 sent" in reply
+    with db.S() as session:
+        event = session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).one()
+        assert event.payload["reason"] == "buyer relationship exception"
 
 def test_leader_read_only_feasibility_review_is_role_scoped(world):
     b, l = world.login(BUYER), world.login(LEADER)

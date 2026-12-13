@@ -324,14 +324,14 @@ def _step_repeat_confirm(u, phone, st, t, w, media):
 
 def _money(x): return f"{D(str(x)):.2f}".rstrip("0").rstrip(".")
 def _pricing_block(r, offered):
-    p, off = r["price"], D(str(offered)); floor = D(p["per_unit"]["floor"]); lines = [f"Cost to make one piece (material, labour, overhead): ₹{_money(D(p['per_unit']['material']) + D(p['per_unit']['labour']) + D(p['per_unit']['overhead']))}",
-                                                                                 f"Minimum sustainable price (with margin): ₹{_money(floor)} per piece", f"Offered price: ₹{_money(off)} per piece"]
-    if off < floor: lines.append(f"⚠️ Shortfall: ₹{_money(floor - off)} per piece. At this price the women would earn about ₹{_money(D(p['effective_hourly_at_offer']))} an hour against a target of ₹{_money(D(p['target_hourly']))}.")
+    p, off = r["price"], D(str(offered)); floor = D(p["per_unit"]["floor"]); lines = [f"Per piece: materials ₹{_money(p['per_unit']['material'])}, labour ₹{_money(p['per_unit']['labour'])}, overhead ₹{_money(p['per_unit']['overhead'])}, minimum group margin ₹{_money(p['per_unit']['minimum_margin'])}.",
+                                                                                 f"Minimum sustainable price: ₹{_money(floor)} per piece", f"Offered price: ₹{_money(off)} per piece"]
+    if p["below_floor"]: lines.append(f"⚠️ Shortfall: ₹{_money(p['per_unit']['shortfall'])} per piece (₹{_money(p['order_total']['shortfall'])} for this order). Estimated average effective hourly earning, based on configured total labor minutes: ₹{_money(D(p['effective_hourly_at_offer']))}/hour against a fair-wage target of ₹{_money(D(p['target_hourly']))}/hour.")
     else: lines.append("✅ The offer covers the minimum sustainable price.")
     lines.append("Delivery: " + ("✅ the group has the skills and capacity to deliver on time." if r["feasible"] else "⚠️ " + "; ".join(r["issues"])))
     if not r["feasible"] and r.get("options"):
         lines.append("Ways to make it work:"); lines += [f"{i}. {x['label']}" for i, x in enumerate(r["options"], 1)]
-    return "\n".join(lines), off < floor, p["suggested_counter"]
+    return "\n".join(lines), p["below_floor"], p["suggested_counter"]
 
 def _place(u, phone, d, group_id=None):
     o = dict(d["order"]); o["buyer_name"] = d["buyer_name"]
@@ -369,8 +369,17 @@ def _leader_do(u, phone, d, k, t):
                    i18n.t("quote_confirm", u["lang"], order=oid, price=price, total=total))
     return _quote(u, phone, oid, None)
 
-def _quote(u, phone, oid, price):
-    v = svc.quote(u, oid, price); _clear(phone)
+def _quote(u, phone, oid, price, override_reason=None, guardrail_alert=True):
+    try:
+        v = svc.quote(u, oid, price, override_reason, guardrail_alert)
+    except svc.Err as error:
+        if error.code != 428:
+            raise
+        return _go(
+            phone, "quote_override_reason", {"oid": oid, "price": price},
+            error.msg + "\n\n" + i18n.t("price_override_reason_again", u["lang"]),
+        )
+    _clear(phone)
     tail = f"\n\nWhen the buyer agrees, send ACCEPT {oid}." if _on_behalf(oid) else "\n\nThe buyer has been sent this quote."
     return f"✅ Quote of ₹{v['quote']} per piece recorded for order #{oid}." + tail
 def _on_behalf(oid):
@@ -393,6 +402,15 @@ def _step_quote_confirm(u, phone, st, t, w, media):
     return i18n.t("invalid_choice", u["lang"]) + "\n" + i18n.t(
         "quote_confirm", u["lang"], order=st["data"]["oid"],
         price=st["data"]["price"], total=st["data"]["total"])
+
+def _step_quote_override_reason(u, phone, st, t, w, media):
+    reason = str(t or "").strip()
+    if not reason or len(reason) > 300:
+        return i18n.t("price_override_reason_again", u["lang"])
+    return _quote(
+        u, phone, st["data"]["oid"], st["data"].get("price"), reason,
+        guardrail_alert=False,
+    )
 
 # ---------- check an existing order ----------
 def _card(u, v):
@@ -694,7 +712,7 @@ def _back(u, phone, st):
     if step == "work_order": return _work(u, phone)
     if step in ("work_pieces", "work_sample", "work_issue"): return _work(u, phone)
     if step == "earn_reason": return _earn(u, phone)
-    if step in ("quote_price", "review_act"): return _open(u, phone, data.get("oid", 0))
+    if step in ("quote_price", "quote_override_reason", "review_act"): return _open(u, phone, data.get("oid", 0))
     if step == "resolve_note": return _open(u, phone, data.get("oid", 0))
     if step == "review_pick": return _welcome(u)
     if step == "check_pick": return _welcome(u)
@@ -710,7 +728,8 @@ def _menu(u, phone):
 STEPS = {"menu": _step_menu, "leader_more": _step_leader_more, "buyer_name": _step_buyer_name, "details": _step_details, "missing": _step_missing, "confirm": _step_confirm, "edit": _step_edit,
          "group_pick": _step_group_pick, "repeat_confirm": _step_repeat_confirm, "expired": _step_expired, "cancel_confirm": _step_cancel_confirm,
          "voice_confirm": _step_voice_confirm,
-         "quote_confirm": _step_quote_confirm, "start_confirm": _step_start_confirm, "payout_confirm": _step_payout_confirm, "payout_approve_confirm": _step_payout_approve_confirm,
+         "quote_confirm": _step_quote_confirm, "quote_override_reason": _step_quote_override_reason,
+         "start_confirm": _step_start_confirm, "payout_confirm": _step_payout_confirm, "payout_approve_confirm": _step_payout_approve_confirm,
          "after_submit": _step_after_submit, "quote_price": _step_quote_price, "check_pick": _step_check_pick, "review_pick": _step_review_pick,
          "review_act": _step_review_act, "resolve_note": _step_resolve_note, "work_menu": _step_work_menu, "work_order": _step_work_order, "work_pieces": _step_work_pieces,
          "work_sample": _step_work_sample, "work_issue": _step_work_issue, "earn_act": _step_earn_act, "earn_reason": _step_earn_reason}
