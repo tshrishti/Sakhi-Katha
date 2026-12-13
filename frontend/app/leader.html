@@ -2,13 +2,26 @@
 <script src="common.js?v=phase3"></script><script src="js/tabs.js?v=phase3"></script><script src="js/live.js?v=phase3"></script><script>
 const RES={possible_defect:'Possible defect',met:'Looks OK',cannot_tell:'Cannot tell from photo'};
 const fitResults=Object.create(null);
+const qualityEvidence=(q,oid,i)=>{
+ const agents=q.screening?.agents||[];
+ if(!agents.length)return '';
+ const boxes=agents.filter(x=>Array.isArray(x.region)&&x.region.length===4&&x.region.every(v=>Number.isFinite(Number(v)))).map(x=>{
+  const [x0,y0,w,h]=x.region.map(v=>Math.max(0,Math.min(1,Number(v))));
+  return `<span aria-label="${esc(x.item)} marked region" style="position:absolute;left:${x0*100}%;top:${y0*100}%;width:${w*100}%;height:${h*100}%;box-sizing:border-box;border:3px solid ${x.status==='attention'?'#c44':'#16835d'};pointer-events:none"></span>`;
+ }).join('');
+ const rows=agents.map(x=>{
+  const values=x.measured&&Object.keys(x.measured).length?`<small class="muted">Measured: ${Object.entries(x.measured).map(([k,v])=>`${esc(k.replace(/_/g,' '))} ${esc(v)}`).join(' · ')}</small>`:'';
+  return `<li><b>${esc(x.item)}</b> · ${esc(x.status)} · ${Math.round(Number(x.confidence||0)*100)}% confidence<br>${esc(x.note||'')}${values?`<br>${values}`:''}</li>`;
+ }).join('');
+ return `<section class="ai"><b>Local measurements</b><ul>${rows}</ul>${q.has_photo?`<div style="position:relative;display:inline-block;max-width:480px;line-height:0"><img src="/api/leader/orders/${oid}/quality/${i}/photo" alt="Sample with measured regions" style="display:block;width:100%;height:auto">${boxes}</div>`:''}</section>`;
+};
 const ai=(q,oid,i)=>{const s=q.screening;if(!s)return '';
  const head='<div class="ai"><b>AI pre-check</b> <span class="muted">(suggestion only. You decide.)</span>';
- if(s.status!=='ok')return head+`<p class="${s.status==='unavailable'?'warn':''}">${esc(s.summary)} ${q.status==='pending'&&s.status==='unavailable'?`<button onclick="act('/leader/orders/${oid}/quality/${i}/rescreen','POST',{},load)">Try again</button>`:''}</p></div>`;
+ if(s.status!=='ok')return head+`<p class="${s.status==='unavailable'?'warn':''}">${esc(s.summary)} ${q.status==='pending'&&s.status==='unavailable'?`<button onclick="act('/leader/orders/${oid}/quality/${i}/rescreen','POST',{},load)">Try again</button>`:''}</p></div>`+qualityEvidence(q,oid,i);
  const f=s.items.filter(x=>x.result==='possible_defect'),u=s.items.filter(x=>x.result==='cannot_tell');
  return head+(s.summary?`<p class="muted">${esc(s.summary)}</p>`:'')+(f.length?`<p class="bad">${f.length} possible problem(s) to verify on the piece:</p><ul>${f.sort((a,b)=>'high medium low'.indexOf(a.confidence)-'high medium low'.indexOf(b.confidence)).map(x=>`<li><span class="conf ${esc(x.confidence)}">${esc(x.confidence)} confidence</span> <b>${esc(x.criterion)}</b><br><span class="muted">${esc(x.note)}</span></li>`).join('')}</ul>`:'<p>No problems spotted in the photo. The AI can miss things.</p>')
   +(u.length?`<p class="muted">${u.length} point(s) could not be judged from the photo: ${u.map(x=>esc(x.criterion)).join('; ')}</p>`:'')
-  +`<details><summary class="muted">All ${s.items.length} checks</summary><table>${s.items.map(x=>`<tr><td>${esc(x.criterion)}</td><td>${RES[x.result]}</td><td>${esc(x.confidence)}</td></tr>`).join('')}</table></details></div>`};
+  +`<details><summary class="muted">All ${s.items.length} checks</summary><table>${s.items.map(x=>`<tr><td>${esc(x.criterion)}</td><td>${RES[x.result]}</td><td>${esc(x.confidence)}</td></tr>`).join('')}</table></details></div>`+qualityEvidence(q,oid,i)};
 function qualityReviewItems(o,q,index){
  const aiItems=new Map((q.screening?.items||[]).map(item=>[item.id,item]));
  const checklist=o.checklist?.length?o.checklist:(q.screening?.items||[]);
@@ -216,7 +229,7 @@ function renderQuality(){
  $('#tab-panel').innerHTML=`<section class="card"><h2>Quality insights</h2>
  <p>First-pass rate: ${metric('first_pass_rate')}</p><p>AI–leader agreement: ${metric('ai_leader_agreement')}</p><p>Retake rate: ${metric('retake_rate')}</p>
  <p><b>Top defect types this month</b> (n=${Number(metrics?.top_defect_sample_size||0)}): ${(metrics?.top_defect_types||[]).map(x=>`${esc(x.item)} (${Number(x.count)})`).join(', ')||(Number(metrics?.top_defect_sample_size||0)>=20?'No defects recorded this month':'not enough data yet')}</p>
- <p class="muted">${esc(metrics?.notice||'AI suggestions can be wrong. You decide.')}</p></section>
+ <p class="muted">${esc(metrics?.notice||'AI suggestions can be wrong. You decide.')}</p><p><a href="/api/quality/measuring-card.pdf" target="_blank" rel="noopener">Download printable measuring card</a></p></section>
  <section class="card"><h2>Sample reviews</h2><p class="muted">AI pre-checks are suggestions only. You make every quality decision.</p>
  ${orders.length?orders.map(o=>`<section class="card"><h3>Order #${o.id} · ${esc(o.order.product||o.product||'Order')}</h3>
  ${o.quality_reference_photo?`<p>Buyer reference photo:</p><img alt="Buyer reference photo for order ${o.id}" src="/api/leader/orders/${o.id}/quality/reference/photo" style="max-width:320px;max-height:320px">`:''}

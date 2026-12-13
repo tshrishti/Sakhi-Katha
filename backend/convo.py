@@ -571,8 +571,14 @@ def _step_work_sample(u, phone, st, t, w, media):
     oid = st["data"]["oid"]; result = svc.submit_sample(u, oid, (t or "")[:200], media.get("photo")); _clear(phone)
     sc = result.get("screening") or {}
     if sc.get("status") == "retake":
-        return "✅ Photo received.\nPlease send the photo again. " + sc.get("summary", "It is not clear enough.") + " " + sc.get("tip", "") + "\nSend 9 for the menu."
-    return i18n.t("sample_ok", u["lang"], o=oid, photo=" (photo)") + " The leader will make the final check. Send 9 for the menu."
+        message = "✅ Photo received.\nPlease send the photo again. " + sc.get("summary", "It is not clear enough.") + " " + sc.get("tip", "") + "\nSend 9 for the menu."
+        if result.get("measuring_card_tip"):
+            message += "\n" + i18n.t("measuring_card_tip", u["lang"], url=result["measuring_card_url"])
+        return message
+    message = i18n.t("sample_ok", u["lang"], o=oid, photo=" (photo)") + " The leader will make the final check. Send 9 for the menu."
+    if result.get("measuring_card_tip"):
+        message += "\n" + i18n.t("measuring_card_tip", u["lang"], url=result["measuring_card_url"])
+    return message
 
 def _step_work_issue(u, phone, st, t, w, media):
     if not (t or "").strip(): return "Please describe the problem in words or a voice note."

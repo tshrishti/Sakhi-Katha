@@ -109,7 +109,11 @@ def _seller(u, t, w, media):
     if media and media.get("kind") == "image":                         # a photo = a first sample for the order she is working on
         cur = next((x for x in svc.tasks(u) if x["status"] == "in_production"), None)
         if not cur: raise svc.Err(409, "You have no task in production right now")
-        svc.submit_sample(u, cur["order_id"], t, media.get("photo")); return i18n.t("sample_ok", L, o=cur["order_id"], photo=" (photo)")
+        result = svc.submit_sample(u, cur["order_id"], t, media.get("photo"))
+        message = i18n.t("sample_ok", L, o=cur["order_id"], photo=" (photo)")
+        if result.get("measuring_card_tip"):
+            message += "\n" + i18n.t("measuring_card_tip", L, url=result["measuring_card_url"])
+        return message
     if c == "tasks": return "\n".join(i18n.t("task_line", L, o=x["order_id"], stage=i18n.stage(x["stage"], L), n=x["units"], pay=x["expected_pay"], done=x["done"], st=x["status"].replace("_", " ")) for x in svc.tasks(u)) or i18n.t("no_tasks", L)
     if c in ("earnings", "kitna", "kamaya", "paise") or (c not in ("dispute", "approve", "accept", "decline", "tasks", "done", "sample") and any(x in w for x in ("kitna", "kamaya", "earnings", "paise", "earned", "कमाई", "कमाया"))):
         return "\n".join(f"Order #{e['order_id']}: {e['explain']}" for e in svc.earnings(u)) or i18n.t("no_earn", L)
@@ -120,7 +124,11 @@ def _seller(u, t, w, media):
         r = svc.report_done(u, oid, n); return i18n.t("done_ok", L, n=r["done"], tot=r["units"], stage=i18n.stage(r["stage"], L), o=r["order_id"])
     if c == "sample":
         oid = int(w[1]) if len(w) > 1 and w[1].isdigit() else next((x["order_id"] for x in svc.tasks(u) if x["status"] == "in_production"), 0)
-        svc.submit_sample(u, oid, " ".join(t.split()[2:]) if len(w) > 1 and w[1].isdigit() else " ".join(t.split()[1:])); return i18n.t("sample_ok", L, o=oid, photo="")
+        result = svc.submit_sample(u, oid, " ".join(t.split()[2:]) if len(w) > 1 and w[1].isdigit() else " ".join(t.split()[1:]))
+        message = i18n.t("sample_ok", L, o=oid, photo="")
+        if result.get("measuring_card_tip"):
+            message += "\n" + i18n.t("measuring_card_tip", L, url=result["measuring_card_url"])
+        return message
     if c == "checklist": return _checklist(u, w, t)
     if c == "accept": r = svc.accept_task(u, _id(w)); return i18n.t("task_accepted", L, o=_id(w))
     if c == "decline": svc.decline(u, _id(w)); return i18n.t("declined", L)
