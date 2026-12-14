@@ -5,6 +5,17 @@ import fixtures, bot, bootstrap, svc, auth
 LEADER, BUYER, OFFICER, SELLER = "+919000000001", "+919000000002", "+919000000009", "+919000000100"
 ORDER = fixtures.DATA["order_text"]
 
+def test_mission_officer_username_password_login(world):
+    c = TestClient(world.app)
+    bad = c.post("/api/auth/officer-login", json={"username": "admin", "password": "wrong"})
+    assert bad.status_code == 401
+    good = c.post("/api/auth/officer-login", json={"username": "admin", "password": "sakhi@123"})
+    assert good.status_code == 200
+    assert good.json()["role"] == "officer"
+    assert good.json()["home"] == "/app/officer.html"
+    assert c.get("/api/me").json()["role"] == "officer"
+    assert c.get("/api/officer/summary").status_code == 200
+
 def test_login_rbac_and_no_enumeration(world):
     c = TestClient(world.app)
     assert c.get("/api/me").status_code == 401

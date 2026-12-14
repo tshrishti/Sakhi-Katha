@@ -60,6 +60,15 @@ The backend, dashboards and WhatsApp bot use the same database and business-rule
 - Ledger verification
 - Group-level privacy protections
 
+### Mission-officer sign-in
+
+The Mission Officer portal uses its own username/password form instead of WhatsApp OTP:
+
+- Username: `admin`
+- Password: `sakhi@123`
+
+Configure `OFFICER_USERNAME` and `OFFICER_PASSWORD` in the deployment environment. Other roles continue to use registered-phone WhatsApp OTP login.
+
 ## SHG Digital Passport
 
 The Digital Passport provides a transparent trust view based on recorded application data:

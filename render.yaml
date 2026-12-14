@@ -32,6 +32,10 @@ services:
         value: Owner
       - key: OWNER_ROLE
         value: leader
+      - key: OFFICER_USERNAME
+        value: admin
+      - key: OFFICER_PASSWORD
+        sync: false
       - key: DEMO_DATA
         value: "1"
       - key: GROUP_NAME

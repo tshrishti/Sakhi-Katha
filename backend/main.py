@@ -106,6 +106,12 @@ def verify(b: dict, resp: Response):
     u = auth.verify_otp(b.get("phone", ""), str(b.get("code", "")))
     resp.set_cookie("sk", auth.make_token(u["id"]), httponly=True, samesite="lax", secure=auth.SECURE_COOKIE, max_age=auth.TTL)
     return {**u, "home": HOME[u["role"]]}
+@app.post("/api/auth/officer-login")
+def officer_login(b: dict, resp: Response):
+    u = auth.verify_officer_credentials(b.get("username", ""), b.get("password", ""))
+    resp.set_cookie("sk", auth.make_token(u["id"]), httponly=True, samesite="lax",
+                    secure=auth.SECURE_COOKIE, max_age=auth.TTL)
+    return {**u, "home": HOME["officer"]}
 @app.post("/api/auth/magic-link/verify")
 def verify_magic(b: dict, resp: Response):
     u = svc.consume_magic_link(b.get("token", ""))

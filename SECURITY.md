@@ -2,6 +2,7 @@
 
 ## Built in
 - Login: phone + one-time code (hashed, 5-minute expiry, single use, 5 attempts, 5 codes/hour). Unknown numbers get the same reply (no account enumeration).
+- Mission Officer demo login: username/password for the mission-officer role only. Configure `OFFICER_USERNAME` and `OFFICER_PASSWORD`; buyer, leader and member accounts continue to use WhatsApp OTP.
 - Session: signed, HttpOnly, SameSite=Lax cookie, Secure outside dev, 8-hour expiry. App refuses to start in prod without SECRET_KEY.
 - Authorisation on the server for every route and every WhatsApp command: buyer = own orders only and no costs/plans/pay; seller = own tasks and earnings only; leader = own group; officer = aggregates only (groups with fewer than 3 orders suppressed, no names/phones in CSV).
 - Money: exact Decimal code; the LLM never computes or commits money. Payout needs leader + 2 members; an open dispute blocks settlement.
