@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sign in - Sakhi Khata</title>
-  <link rel="stylesheet" href="style.css?v=phase3b">
+  <link rel="stylesheet" href="style.css?v=officer-admin-2">
   <link rel="stylesheet" href="/css/login.css?v=officer-admin-1">
 </head>
 <body>
@@ -64,8 +64,9 @@
       $('#portal-note').textContent = 'Selected portal: ' + selectedPortal + '. Your verified account role determines which dashboard opens.';
     }
     if (portalKey === 'officer') {
-      $('#request-form').hidden = true;
-      $('#officer-form').hidden = false;
+      $('#request-form').setAttribute('hidden', '');
+      $('#verify-form').setAttribute('hidden', '');
+      $('#officer-form').removeAttribute('hidden');
       document.querySelector('.login-card > .muted').textContent = 'Sign in to the mission officer dashboard with your admin credentials.';
       $('#officer-username').focus();
     }
