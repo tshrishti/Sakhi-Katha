@@ -21,6 +21,12 @@ def norm(phone):
     if digits.startswith("91") and len(digits) == 12:
         return "+" + digits
     return "+91" + digits[-10:] if len(digits) >= 10 else "+91" + digits
+def valid_phone(phone):
+    raw = str(phone).strip().replace("whatsapp:", "")
+    digits = "".join(c for c in raw if c.isdigit())
+    if raw.startswith("+"):
+        return len(digits) == 12 and digits.startswith("91")
+    return len(digits) == 10
 def _h(code): return hashlib.sha256((code + SECRET).encode()).hexdigest()
 def _sig(b): return hmac.new(SECRET.encode(), b, hashlib.sha256).hexdigest()
 def make_token(uid):
@@ -45,6 +51,8 @@ def token_expiry(tok):
         return None
 
 def request_otp(phone):
+    if not valid_phone(phone):
+        raise HTTPException(422, "Enter a valid 10-digit Indian phone number")
     phone, now = norm(phone), time.time()
     with db.S() as s:
         u = s.scalars(select(db.User).where(db.User.phone == phone, db.User.active == True)).first()  # noqa: E712
@@ -72,6 +80,8 @@ def request_otp(phone):
     return {"sent": True, **({"dev_code": code} if DEV else {})}
 
 def verify_otp(phone, code):
+    if not valid_phone(phone):
+        raise HTTPException(422, "Enter a valid 10-digit Indian phone number")
     phone, now = norm(phone), time.time()
     with db.S() as s:
         o = s.get(db.Otp, phone)

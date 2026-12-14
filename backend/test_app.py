@@ -29,6 +29,12 @@ def test_otp_delivery_failure_is_reported(world, monkeypatch):
     assert response.status_code == 503
     assert "could not be sent" in response.json()["detail"]
 
+def test_otp_rejects_short_phone_number(world):
+    c = TestClient(world.app)
+    response = c.post("/api/auth/request-otp", json={"phone": "881062776"})
+    assert response.status_code == 422
+    assert "10-digit" in response.json()["detail"]
+
 def test_full_lifecycle_with_quorum_and_scoping(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]

@@ -16,7 +16,12 @@ def send(phone, text):
                        data={"From": sender, "To": "whatsapp:" + phone, "Body": text})
         if r.status_code < 300:
             return True
-        log.error("Twilio WhatsApp delivery failed: status=%s response=%s", r.status_code, r.text[:500])
+        try:
+            details = r.json()
+            log.error("Twilio WhatsApp delivery failed: status=%s code=%s message=%s",
+                      r.status_code, details.get("code"), details.get("message"))
+        except Exception:
+            log.error("Twilio WhatsApp delivery failed: status=%s response=%s", r.status_code, r.text[:500])
         return False
     except Exception as exc:
         log.error("Twilio WhatsApp delivery request failed: %s", exc)

@@ -1,5 +1,5 @@
 """First-run setup with REAL data, no fictional people. Creates the SHG group and the programme owner from environment variables.
-OWNER_PHONE (e.g. 9315168344) becomes a registered user with OWNER_ROLE (default leader). Safe to run on every start: it only adds what is missing."""
+OWNER_PHONE (e.g. 9315138344) becomes a registered user with OWNER_ROLE (default leader). Safe to run on every start: it only adds what is missing."""
 import os
 import db
 from sqlalchemy import select
