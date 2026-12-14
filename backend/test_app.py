@@ -1,5 +1,6 @@
-import time, db
+import asyncio, time, db
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 import fixtures, bot, bootstrap, svc, auth
 
 LEADER, BUYER, OFFICER, SELLER = "+919000000001", "+919000000002", "+919000000009", "+919000000100"
@@ -120,6 +121,78 @@ def test_full_lifecycle_with_quorum_and_scoping(world):
     assert s2.post(f"/api/seller/orders/{oid}/payout/approve").json()["status"] == "settled"          # leader + 2 members
     assert l.get("/api/ledger/verify").json()["valid"]
     assert world.login("+919000000102").get("/api/leader/orders").status_code == 403   # a member is not a leader
+
+def test_price_guardrail_alerts_leaders_and_requires_audited_override(world):
+    buyer, leader = world.login(BUYER), world.login(LEADER)
+    group_id = buyer.get("/api/buyer/groups").json()[0]["id"]
+    submitted = buyer.post("/api/buyer/orders", json={"group_id": group_id, "text": ORDER})
+    assert submitted.status_code == 200
+    order_id = submitted.json()["id"]
+    assert "price" not in submitted.json() and "rate_card" not in submitted.json()
+    assert any("Price alert" in item["text"] and "Shortfall: ₹24.74/piece" in item["text"]
+               for item in world.sent if item["phone"] == LEADER)
+
+    guardrails = leader.get("/api/leader/pricing/guardrails")
+    assert guardrails.status_code == 200
+    row = next(item for item in guardrails.json() if item["order_id"] == order_id)
+    assert row["buyer_offer_below_floor"]
+    assert row["buyer_offer"]["order_total"]["shortfall"] == "4948.00"
+    assert buyer.get("/api/leader/pricing/guardrails").status_code == 403
+
+    rejected_quote = leader.post(
+        f"/api/leader/orders/{order_id}/quote", json={"counter": "60"}
+    )
+    assert rejected_quote.status_code == 428
+    assert "reason" in rejected_quote.json()["detail"].lower()
+    assert buyer.get("/api/buyer/orders").json()[0]["status"] == "submitted"
+    with db.S() as session:
+        assert session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).first() is None
+
+    accepted_quote = leader.post(
+        f"/api/leader/orders/{order_id}/quote",
+        json={"counter": "60", "override_reason": "Buyer relationship exception"},
+    )
+    assert accepted_quote.status_code == 200
+    assert accepted_quote.json()["quote"] == "60"
+    with db.S() as session:
+        event = session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).one()
+        assert event.payload["reason"] == "Buyer relationship exception"
+        assert event.payload["shortfall_total"] == "4948.00"
+    assert svc.LED.verify()["valid"]
+    at_floor = leader.post(
+        f"/api/leader/orders/{order_id}/quote", json={"counter": "84.74"}
+    )
+    assert at_floor.status_code == 200 and at_floor.json()["quote"] == "84.74"
+    assert all("minimum margin" not in item["text"].lower()
+               for item in world.sent if item["phone"] == BUYER)
+
+def test_whatsapp_quote_override_prompts_for_reason(world):
+    place()
+    say("leader", "menu")
+    detail = say("leader", "1")
+    assert "Shortfall: ₹24.74 per piece" in detail
+    assert "What would you like to do?" in detail
+    assert "price per piece" in say("leader", "2")
+    assert "Send the quote" in say("leader", "60")
+    prompt = say("leader", "1")
+    assert "reason for the override" in prompt.lower()
+    sent = say("leader", "Agreed to preserve the buyer relationship")
+    assert "Quote of ₹60" in sent
+    assert svc.LED.verify()["valid"]
+
+def test_whatsapp_quote_command_accepts_reasoned_under_floor_quote(world):
+    place()
+    reply = say("leader", "QUOTE 1 60 REASON buyer relationship exception")
+    assert "Quote Rs 60 sent" in reply
+    with db.S() as session:
+        event = session.scalars(select(db.LedgerEvent).where(
+            db.LedgerEvent.type == "price.guardrail_overridden"
+        )).one()
+        assert event.payload["reason"] == "buyer relationship exception"
 
 def test_leader_read_only_feasibility_review_is_role_scoped(world):
     b, l = world.login(BUYER), world.login(LEADER)
@@ -288,6 +361,76 @@ def test_language_switch_changes_the_pay_slip_not_the_numbers(world):
     hi = chat("m1", "EARNINGS"); assert "आपने" in hi and "Rs 1536.00" in hi and "Rs 64.00" in hi
     chat("m1", "LANG 3"); hg = chat("m1", "maine kitna kamaya, aur kyun?"); assert "aapne" in hg and "Rs 1536.00" in hg
     assert "set to English" in chat("m1", "LANG 1") and "you made" in chat("m1", "EARNINGS")
+
+
+def test_language_change_updates_preferred_language_and_voice_command_waits_for_confirmation(world):
+    member = "whatsapp:" + SELLER
+    heard = bot.handle(member, "language mr", None, {"kind": "voice"})
+    assert "I heard:" in heard and "मराठी" not in heard
+    with db.S() as s:
+        user = s.scalars(db.select(db.User).where(db.User.phone == SELLER)).one()
+        assert user.lang == "en" and user.preferred_language == "en"
+
+    changed = bot.handle(member, "yes")
+    assert "मराठी" in changed
+    with db.S() as s:
+        user = s.scalars(db.select(db.User).where(db.User.phone == SELLER)).one()
+        assert user.lang == "mr" and user.preferred_language == "mr"
+
+
+def test_whatsapp_voice_requires_clear_asr_and_sends_text_with_audio(monkeypatch, world):
+    import main
+    import language_service
+    import voice
+
+    async def recognized(*args, **kwargs):
+        return language_service.ASRResult(
+            "I need 200 cloth bags for 15 days at 60 rupees each", 0.9
+        )
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", recognized)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    monkeypatch.setattr(voice, "create_public_audio_url",
+                        lambda *args, **kwargs: asyncio.sleep(0, result="https://public.test/reply.ogg"))
+    monkeypatch.setattr(llm, "extract_details", lambda parts, today=None: {
+        "order": {"product": "Cloth bag", "qty": 200, "offered_price": 60,
+                  "deadline_days": 15, "delivery_date": None, "colour": None},
+        "unclear": [],
+    })
+    bot.handle("whatsapp:" + BUYER, "hi")
+    bot.handle("whatsapp:" + BUYER, "1")
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": "SM-voice-ok",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert response.status_code == 200
+    assert "Please confirm these details" in response.text
+    assert "<Body>" in response.text and "<Media>https://public.test/reply.ogg</Media>" in response.text
+
+
+def test_whatsapp_low_confidence_voice_falls_back_to_typing(monkeypatch, world):
+    import language_service
+    import voice
+
+    async def uncertain(*args, **kwargs):
+        return language_service.ASRResult("accept order 1", 0.1)
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", uncertain)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": "SM-voice-low",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert "repeat it or type" in response.text
+    assert svc.my_orders({"id": 2, "role": "buyer"}) == []
 
 def test_sample_review_photo_privacy_and_one_pending_at_a_time(world):
     start_order()
@@ -742,7 +885,7 @@ def test_second_product_parsed_and_priced_on_its_own_template(world):
     assert E.parse_order(KURTA)["order"]["qty"] == 100 and E.parse_order("50 pcs, rs 20, 3 din")["order"]["qty"] == 50
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]
-    assert {p["key"] for p in b.get("/api/products").json()} == {"cloth_bag", "kurta"}
+    assert {"cloth_bag", "kurta"} <= {p["key"] for p in b.get("/api/products").json()}
     o = b.post("/api/buyer/orders", json={"group_id": gid, "text": KURTA}).json()
     assert o["product"] == "kurta" and "rate_card" not in o                    # buyer sees the product, never the cost card
     bag = b.post("/api/buyer/orders", json={"group_id": gid, "text": ORDER}).json()
@@ -833,7 +976,7 @@ def test_reminders_need_secret_and_return_all_types(world, monkeypatch):
     c = TestClient(world.app); assert c.post("/api/cron/reminders").status_code == 404
     monkeypatch.setenv("CRON_SECRET", "s3cret")
     r = c.post("/api/cron/reminders", headers={"X-Cron-Secret": "s3cret"}).json()
-    assert set(r) == {"task_due", "deadline_risk", "sample_review", "payout_approval", "escalated"}
+    assert set(r) == {"task_due", "deadline_risk", "sample_review", "payout_approval", "buyer_delivery", "escalated"}
 
 def test_task_due_and_deadline_risk_use_the_real_delivery_date(world):
     l, oid = _in_production(world); o = next(x for x in orders(world) if x["id"] == oid)

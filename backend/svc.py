@@ -1,16 +1,19 @@
 """Business rules shared by the REST dashboards and the WhatsApp bot. Every function checks the caller's role and scope."""
-import base64, hashlib, math, os, re, time
+import base64, hashlib, logging, math, os, re, time
 from datetime import datetime, timezone
 from dataclasses import asdict
 from decimal import Decimal as D
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
 from quality.intake import prepare
 from quality.storage import QualityStorage
 from quality import learning as quality_learning
+import pay_explainer
 
 LED = db.DBLedger()
+log = logging.getLogger("sakhi.service")
 QUORUM = int(os.getenv("PAYOUT_MEMBER_QUORUM", "2"))   # members who must approve besides the leader
 ALL_STAGES = list(dict.fromkeys(st["name"] for t in defaults.TEMPLATES.values() for st in t["stages"]))
 def _card(o):
@@ -54,6 +57,28 @@ def _order(s, oid, user):
 def _tell(s, group_id, role, text):
     for u in s.scalars(select(db.User).where(db.User.group_id == group_id, db.User.role == role, db.User.active == True)):  # noqa: E712
         notify.send(u.phone, text)
+
+def _price_guardrail_alert(s, group_id, order_id, product, quantity, analysis, price_label_key):
+    p = analysis
+    leaders = list(s.scalars(select(db.User).where(
+        db.User.group_id == group_id, db.User.role == "leader", db.User.active == True)))  # noqa: E712
+    if not leaders:
+        log.warning("Price guardrail alert has no active group leader")
+    for leader in leaders:
+        lang = leader.preferred_language or leader.lang or "en"
+        sent = notify.send(leader.phone, i18n.t(
+            "price_guardrail_alert", lang,
+            order=order_id, product=product, quantity=quantity,
+            price_label=i18n.t(price_label_key, lang), offered=p["offered"],
+            material=p["per_unit"]["material"], labour=p["per_unit"]["labour"],
+            overhead=p["per_unit"]["overhead"], margin=p["per_unit"]["minimum_margin"],
+            floor=p["per_unit"]["floor"], shortfall=p["per_unit"]["shortfall"],
+            order_shortfall=p["order_total"]["shortfall"],
+            effective_hourly=p["effective_hourly_at_offer"], target_hourly=p["target_hourly"],
+        ))
+        if not sent:
+            log.warning("Price guardrail WhatsApp alert delivery failed")
+
 def _queue_action(s, user, kind, oid, key, args, title_key, title_args=None, remind=False):
     """Persist a recipient-specific WhatsApp choice before sending its prompt."""
     state = s.get(db.ChatState, user.phone) or db.ChatState(
@@ -175,6 +200,8 @@ def _local_quality_agents(photo, order, quality_spec):
 
 def _leader_only(user):
     if user["role"] != "leader": raise Err(403, "Only the group leader can do this")
+def _buyer_only(user):
+    if user["role"] != "buyer": raise Err(403, "Only a registered buyer can do this")
 def _n_members(o): return len({x["member"] for x in (o.data.get("plan") or {}).get("assignments", [])})
 def _days_left(o, now=None):
     """Whole days until the real delivery date (negative = overdue). None until work has started."""
@@ -516,6 +543,189 @@ def leader_update_catalogue_item(user, item_id, data):
                 "price": item.price, "image": item.image_url,
                 "active": item.active}
 
+def _buyer_group_id(s, user):
+    _buyer_only(user)
+    profile = s.get(db.User, user["id"])
+    if not profile:
+        raise Err(404, "Buyer not found")
+    group_id = profile.preferred_group_id
+    if not group_id:
+        rows = list(s.scalars(select(db.Group).order_by(db.Group.id)))
+        if len(rows) == 1:
+            group_id = rows[0].id
+    if not group_id or not s.get(db.Group, group_id):
+        raise Err(409, "Choose a group before requesting a quote")
+    return int(group_id)
+
+def buyer_orders(user):
+    _buyer_only(user)
+    with db.S() as s:
+        rows = s.scalars(select(db.Order).where(
+            db.Order.buyer_id == user["id"]
+        ).order_by(db.Order.id.desc()))
+        return [_view(s, order, user) for order in rows]
+
+def buyer_reorder_data(user, order_id):
+    _buyer_only(user)
+    with db.S() as s:
+        order = _order(s, order_id, user)
+        return {
+            "id": order.id, "group_id": order.group_id,
+            "order": dict(order.data.get("order") or {}),
+        }
+
+def _notify_buyer_request(s, request):
+    leaders = list(s.scalars(select(db.User).where(
+        db.User.group_id == request.group_id, db.User.role == "leader",
+        db.User.active == True)))  # noqa: E712
+    details = request.details or {}
+    buyer = s.get(db.User, request.buyer_id)
+    buyer_name = buyer.name if buyer and buyer.name else "Buyer"
+    for leader in leaders:
+        lang = leader.preferred_language or leader.lang or "en"
+        request_label = i18n.t("buyer_request_" + request.kind, lang)
+        if request.kind == "quote_review":
+            summary = i18n.t(
+                "buyer_quote_review_reason_" + details.get("review_reason", "cannot_evaluate"),
+                lang,
+            )
+        else:
+            summary = details.get("message") or i18n.t("buyer_request_no_details", lang)
+        sent = notify.send(leader.phone, i18n.t(
+            "buyer_leader_request_alert", lang,
+            request=request.id, request_type=request_label, buyer=buyer_name,
+            order=request.order_id or "-", product=details.get("product") or "-",
+            quantity=details.get("qty") or "-", days=details.get("deadline_days") or "-",
+            summary=summary,
+        ))
+        if not sent:
+            log.warning("Buyer request leader notification delivery failed")
+
+def _create_buyer_request(s, user, group_id, kind, details, order_id=None):
+    request = db.BuyerRequest(
+        buyer_id=user["id"], group_id=group_id, order_id=order_id,
+        kind=kind, details=details, status="pending", created=time.time(),
+    )
+    s.add(request)
+    s.flush()
+    LED.append("buyer.requested", {
+        "request_id": request.id, "kind": kind, "group_id": group_id,
+        "order_id": order_id,
+    }, f"buyer:{user['id']}", order_id, s=s)
+    s.commit()
+    _notify_buyer_request(s, request)
+    return request
+
+def buyer_quote(user, details):
+    """Return only a safe quote; create a leader-review request when pricing or timing is uncertain."""
+    _buyer_only(user)
+    try:
+        quantity = int(details.get("qty"))
+        days = int(details.get("deadline_days"))
+    except (TypeError, ValueError):
+        raise Err(422, "A quantity and delivery deadline are required")
+    if not 1 <= quantity <= 100000 or not 1 <= days <= 365:
+        raise Err(422, "Quantity or delivery deadline is outside the allowed range")
+    product_key = _product_key(details.get("product"))
+    if product_key not in defaults.TEMPLATES:
+        raise Err(422, "Choose a listed product")
+    order_details = {
+        "product": defaults.TEMPLATES[product_key]["label"],
+        "product_key": product_key, "qty": quantity, "deadline_days": days,
+    }
+
+    with db.S() as s:
+        group_id = _buyer_group_id(s, user)
+        reason = "cannot_evaluate"
+        quote = None
+        review_required = False
+        try:
+            card = ratecards.active(s, group_id, product_key)
+            floor_check = E.price_check(
+                quantity, **card["cost"], offered="1"
+            )
+            quote = floor_check["suggested_counter"]
+            analysis = E.price_check(quantity, **card["cost"], offered=quote)
+            members = [{
+                "id": member.id, "name": member.name,
+                "skills": member.skills or [], "capacity": member.capacity or 1,
+            } for member in s.scalars(select(db.User).where(
+                db.User.group_id == group_id, db.User.role == "seller",
+                db.User.active == True))]  # noqa: E712
+            fit = E.allocate(quantity, card["stages"], members, days=days) if members else {
+                "feasible": False, "issues": ["No available members"],
+            }
+            if analysis["below_floor"]:
+                review_required, reason = True, "below_floor"
+            elif not fit["feasible"]:
+                review_required, reason = True, "deadline_infeasible"
+        except (ArithmeticError, KeyError, TypeError, ValueError):
+            review_required, reason = True, "cannot_evaluate"
+
+        if review_required:
+            order_details["review_reason"] = reason
+            request = _create_buyer_request(
+                s, user, group_id, "quote_review", order_details,
+            )
+            return {"status": "review", "request_id": request.id}
+
+        total = E.q(D(str(quote)) * quantity)
+        return {
+            "status": "quoted", "product": order_details["product"],
+            "quantity": quantity, "deadline_days": days,
+            "quote": str(quote), "total": str(total),
+        }
+
+def buyer_request_order_change(user, order_id, request_kind, message=""):
+    _buyer_only(user)
+    if request_kind not in ("cancel", "change"):
+        raise Err(422, "Choose a cancellation or change request")
+    message = str(message or "").strip()[:500]
+    with db.S() as s:
+        order = _order(s, order_id, user)
+        if order.status in ("closed", "cancelled"):
+            raise Err(409, "This order is already closed")
+        request = _create_buyer_request(
+            s, user, order.group_id, request_kind,
+            {"message": message}, order.id,
+        )
+        return {"request_id": request.id, "order_id": order.id,
+                "status": request.status, "kind": request_kind}
+
+def buyer_reminder_preference(user):
+    _buyer_only(user)
+    with db.S() as s:
+        profile = s.get(db.User, user["id"])
+        if not profile:
+            raise Err(404, "Buyer not found")
+        return bool(profile.buyer_reminders_enabled)
+
+def set_buyer_reminders(user, enabled):
+    _buyer_only(user)
+    with db.S() as s:
+        profile = s.get(db.User, user["id"])
+        if not profile:
+            raise Err(404, "Buyer not found")
+        profile.buyer_reminders_enabled = bool(enabled)
+        LED.append("buyer.reminders_changed", {"enabled": bool(enabled)},
+                   f"buyer:{user['id']}", s=s)
+        s.commit()
+        return {"enabled": bool(profile.buyer_reminders_enabled)}
+
+def leader_buyer_requests(user):
+    _leader_only(user)
+    with db.S() as s:
+        rows = s.scalars(select(db.BuyerRequest).where(
+            db.BuyerRequest.group_id == user["group_id"],
+            db.BuyerRequest.status == "pending",
+        ).order_by(db.BuyerRequest.id.desc()).limit(20))
+        return [{
+            "id": request.id, "kind": request.kind, "order_id": request.order_id,
+            "details": request.details, "created": request.created,
+            "buyer_name": (s.get(db.User, request.buyer_id).name
+                           if s.get(db.User, request.buyer_id) else "Buyer"),
+        } for request in rows]
+
 def buyer_submit_order(user, group_id, details):
     if user["role"] != "buyer": raise Err(403, "Only buyers can place orders")
     try: group_id = int(group_id)
@@ -587,6 +797,11 @@ def submit_order(user, group_id, text, pre=None):
         o = db.Order(group_id=g.id, buyer_id=user["id"], status="submitted", created=time.time(), data=data)
         data["product_key"] = od.get("product_key") or defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
         data["rate_card"] = ratecards.active(s, g.id, data["product_key"])
+        try:
+            price = E.price_check(od["qty"], **data["rate_card"]["cost"],
+                                  offered=od["offered_price"])
+        except (ArithmeticError, TypeError, ValueError):
+            raise Err(422, "Enter a positive quantity and a valid offered price")
         s.add(o); s.flush()
         reference_image_id = None
         reference_photo = (pre or {}).get("reference_photo")
@@ -622,6 +837,11 @@ def submit_order(user, group_id, text, pre=None):
                     "qty": od["qty"], "product": od.get("product") or defaults.DEFAULT_PRODUCT,
                     "price": od["offered_price"], "days": od["deadline_days"],
                 }, "action_title_order")
+            if price["below_floor"]:
+                _price_guardrail_alert(
+                    s, g.id, o.id, data["rate_card"]["product"], od["qty"], price,
+                    "price_buyer_offer",
+                )
         return _view(s, o, user)
 def my_orders(user):
     with db.S() as s:
@@ -835,17 +1055,66 @@ def _options(od, rc, p, ms, dec, a):
     if not ms: return [{"kind": "recruit", "label": "No members are available in the group. Add or reactivate a member first."}]
     return E.feasibility_options(od["qty"], rc["stages"], [{"id": m.id, "name": m.name, "skills": m.skills or [], "capacity": m.capacity or 1} for m in ms],
                                  od["deadline_days"], p["per_unit"]["floor"], od["offered_price"])
-def quote(user, oid, counter=None):
+def quote(user, oid, counter=None, override_reason=None, guardrail_alert=True):
+    _leader_only(user)
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "submitted", "quoted"); od = o.data["order"]
-        _snapshot(s, o); p = E.price_check(od["qty"], **_card(o)["cost"], offered=od["offered_price"])      # price on the group's latest approved card, then pin it
-        try: c = str(counter if counter not in (None, "") else p["suggested_counter"]); assert float(c) > 0
-        except Exception: raise Err(422, "Counter price must be a positive number")
-        _set(o, "quoted", price=p, quote=c); _log(s, o, "quote.sent", user, {"quote": c, "floor": p["per_unit"]["floor"], "rate_card_version": _card(o)["version"], "product": _card(o)["product"]}); s.commit()
+        _snapshot(s, o)
+        card = _card(o)
+        p = E.price_check(od["qty"], **card["cost"], offered=od["offered_price"])
+        try:
+            proposed = D(str(counter if counter not in (None, "") else p["suggested_counter"]))
+            if not proposed.is_finite() or proposed <= 0:
+                raise ValueError()
+        except (ArithmeticError, TypeError, ValueError):
+            raise Err(422, "Counter price must be a positive number")
+
+        quote_price = E.price_check(od["qty"], **card["cost"], offered=proposed)
+        reason = str(override_reason or "").strip()
+        override = None
+        if quote_price["below_floor"]:
+            if guardrail_alert:
+                _price_guardrail_alert(
+                    s, o.group_id, o.id, card["product"], od["qty"], quote_price,
+                    "price_leader_quote",
+                )
+            if not reason:
+                raise Err(428, i18n.t(
+                    "price_override_prompt", _lang(s, user["id"]),
+                    floor=quote_price["per_unit"]["floor"],
+                    shortfall=quote_price["per_unit"]["shortfall"],
+                    order_shortfall=quote_price["order_total"]["shortfall"],
+                ))
+            if len(reason) > 300:
+                raise Err(422, "Override reason must be 300 characters or fewer")
+            override = {
+                "quote": str(proposed), "floor": quote_price["per_unit"]["floor"],
+                "shortfall_per_piece": quote_price["per_unit"]["shortfall"],
+                "shortfall_total": quote_price["order_total"]["shortfall"],
+                "effective_hourly_estimate": quote_price["effective_hourly_at_offer"],
+                "reason": reason, "actor_id": user["id"], "created": time.time(),
+            }
+
+        _set(o, "quoted", price=p, quote=str(proposed), guardrail_override=override)
+        _log(s, o, "quote.sent", user, {
+            "quote": str(proposed), "floor": p["per_unit"]["floor"],
+            "rate_card_version": card["version"], "product": card["product"],
+        })
+        if override:
+            LED.append("price.guardrail_overridden", {
+                "order_id": o.id, "product": card["product"],
+                "rate_card_version": card["version"], "quote": str(proposed),
+                "floor": override["floor"],
+                "shortfall_per_piece": override["shortfall_per_piece"],
+                "shortfall_total": override["shortfall_total"],
+                "effective_hourly_estimate": override["effective_hourly_estimate"],
+                "reason": reason,
+            }, f"leader:{user['id']}", o.id, s=s)
+        s.commit()
         b = s.get(db.User, o.buyer_id)
-        total = format(D(str(c)) * D(str(od["qty"])), "f").rstrip("0").rstrip(".")
+        total = format(proposed * D(str(od["qty"])), "f").rstrip("0").rstrip(".")
         _queue_action(s, b, "quote", o.id, "quote_action",
-                      {"order": o.id, "price": c, "total": total}, "action_title_quote")
+                      {"order": o.id, "price": str(proposed), "total": total}, "action_title_quote")
         return _view(s, o, user)
 def plan(user, oid):
     with db.S() as s:
@@ -1010,6 +1279,233 @@ def earnings(user):
                                 "released_total": str(sum((D(r["amount"]) for r in releases), D("0"))),
                                 "disputes": disputes})
         return out
+
+
+def _period_for_timestamp(value):
+    # Payout records use epoch timestamps. The business period follows India Standard Time.
+    return time.strftime("%Y-%m", time.gmtime(float(value or 0) + 19800))
+
+
+def record_member_pay_adjustment(user, member_id, kind, amount, reason,
+                                 order_id=None, period=None):
+    """Leader records a reasoned member advance/deduction, audited in the append-only ledger."""
+    _leader_only(user)
+    if kind not in ("advance", "deduction"):
+        raise Err(422, "Adjustment type must be advance or deduction")
+    try:
+        amount = D(str(amount)).quantize(D("0.01"))
+    except Exception:
+        raise Err(422, "Adjustment amount must be a positive number")
+    if not amount.is_finite() or amount <= 0:
+        raise Err(422, "Adjustment amount must be a positive number")
+    reason = str(reason or "").strip()[:300]
+    if not reason:
+        raise Err(422, "Give a reason for this adjustment")
+    try:
+        member_id = int(member_id)
+        order_id = int(order_id) if order_id not in (None, "") else None
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid member and order")
+    period = str(period or "").strip()
+    if order_id is None:
+        try:
+            year, month = (int(part) for part in period.split("-"))
+            if len(period) != 7 or not 1 <= month <= 12 or not 2000 <= year <= 2100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise Err(422, "Use a pay period in YYYY-MM format or specify an order")
+    with db.S() as s:
+        member = s.get(db.User, member_id)
+        if not member or member.role != "seller" or member.group_id != user["group_id"] or not member.active:
+            raise Err(404, "Member not found in your group")
+        order = None
+        if order_id is not None:
+            order = s.get(db.Order, order_id)
+            if not order or order.group_id != user["group_id"]:
+                raise Err(404, "Order not found in your group")
+            assigned = any(
+                int(line.get("member", -1)) == member_id
+                for line in (order.data.get("plan") or {}).get("assignments", [])
+            )
+            has_pay_line = any(
+                int(line.get("member", -1)) == member_id
+                for line in _lines(order)
+            )
+            if not (assigned or has_pay_line):
+                raise Err(404, "Member has no pay record for this order")
+            period = _period_for_timestamp(order.data.get("payout_at") or order.created)
+        adjustment = db.MemberPayAdjustment(
+            group_id=user["group_id"], member_id=member_id, order_id=order_id,
+            period=period, kind=kind, amount=amount, reason=reason,
+            actor_id=user["id"], created=time.time(),
+        )
+        s.add(adjustment); s.flush()
+        LED.append(
+            "pay.adjustment_recorded",
+            {"adjustment_id": adjustment.id, "member_id": member_id,
+             "kind": kind, "amount": str(amount), "reason": reason, "period": period},
+            f"leader:{user['id']}", order_id=order_id, s=s,
+        )
+        s.commit()
+        return {"id": adjustment.id, "member_id": member_id, "kind": kind,
+                "amount": str(amount), "period": period, "order_id": order_id}
+
+
+def member_pay_explanation(user, member_id=None, order_id=None, period=None):
+    """Build a DB-backed explanation. Sellers can read themselves; leaders only their own group."""
+    if user["role"] not in ("seller", "leader"):
+        raise Err(403, "Only a member or group leader can view this pay breakdown")
+    if user["role"] == "seller":
+        if member_id not in (None, "", user["id"]):
+            raise Err(403, "Members can only view their own pay")
+        member_id = user["id"]
+    try:
+        member_id = int(member_id if member_id not in (None, "") else user["id"])
+        order_id = int(order_id) if order_id not in (None, "") else None
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid member or order")
+    with db.S() as s:
+        member = s.get(db.User, member_id)
+        if not member or member.role != "seller" or member.group_id != user["group_id"]:
+            raise Err(404, "Member not found in your group")
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"]
+        ).order_by(db.Order.id.desc())))
+        pay_orders = [
+            order for order in orders
+            if any(int(line.get("member", -1)) == member_id for line in _lines(order))
+        ]
+        if order_id is not None:
+            selected = [order for order in pay_orders if order.id == order_id]
+            if not selected:
+                raise Err(404, "No payout for this member and order")
+        else:
+            selected_period = str(period or "").strip()
+            if selected_period:
+                selected = [
+                    order for order in pay_orders
+                    if _period_for_timestamp(order.data.get("payout_at") or order.created) == selected_period
+                ]
+                if not selected:
+                    raise Err(404, "No payout recorded for that period")
+            elif pay_orders:
+                latest_period = _period_for_timestamp(
+                    pay_orders[0].data.get("payout_at") or pay_orders[0].created
+                )
+                selected = [
+                    order for order in pay_orders
+                    if _period_for_timestamp(order.data.get("payout_at") or order.created) == latest_period
+                ]
+                selected_period = latest_period
+            else:
+                return {"status": "no_payout", "member_id": member_id}
+        if order_id is not None:
+            selected_period = _period_for_timestamp(
+                selected[0].data.get("payout_at") or selected[0].created
+            )
+        adjustment_query = select(db.MemberPayAdjustment).where(
+            db.MemberPayAdjustment.group_id == user["group_id"],
+            db.MemberPayAdjustment.member_id == member_id,
+        )
+        if order_id is not None:
+            adjustment_query = adjustment_query.where(
+                db.MemberPayAdjustment.order_id == order_id
+            )
+        else:
+            adjustment_query = adjustment_query.where(
+                db.MemberPayAdjustment.period == selected_period
+            )
+        adjustments = list(s.scalars(adjustment_query.order_by(db.MemberPayAdjustment.id)))
+        adjustment_actors = {
+            row.id: s.get(db.User, row.actor_id) for row in adjustments
+        }
+        order_breakdowns = []
+        for order in selected:
+            approval_events = list(s.scalars(select(db.LedgerEvent).where(
+                db.LedgerEvent.order_id == order.id,
+                db.LedgerEvent.type == "payout.approval",
+            )))
+            approver_ids = set()
+            roles_by_id = {}
+            for event in approval_events:
+                try:
+                    role, ident = event.actor.split(":", 1)
+                    ident = int(ident)
+                except (AttributeError, ValueError):
+                    continue
+                if role in ("leader", "seller"):
+                    approver_ids.add(ident); roles_by_id[ident] = role
+            approvers = []
+            if approver_ids:
+                for approver in s.scalars(select(db.User).where(
+                        db.User.id.in_(approver_ids), db.User.group_id == user["group_id"])):
+                    approvers.append({
+                        "id": approver.id, "name": approver.name,
+                        "actor_role": roles_by_id.get(approver.id),
+                    })
+            quality_rows = []
+            for row in order.data.get("quality", []):
+                if int(row.get("member", -1)) != member_id:
+                    continue
+                actor = s.get(db.User, row.get("decided_by")) if row.get("decided_by") else None
+                quality_rows.append({
+                    **row,
+                    "source_language": (actor.preferred_language or actor.lang) if actor else None,
+                })
+            raw_order = {
+                "id": order.id, "status": order.status, "created": order.created,
+                "payout_at": order.data.get("payout_at"), "data": {
+                    **order.data, "quality": quality_rows,
+                },
+            }
+            order_adjustments = [
+                {"kind": row.kind, "amount": row.amount, "reason": row.reason,
+                 "source_language": ((adjustment_actors[row.id].preferred_language
+                                      or adjustment_actors[row.id].lang)
+                                     if adjustment_actors.get(row.id) else None)}
+                for row in adjustments
+                if row.order_id == order.id
+            ]
+            if order_id is None and order.id == selected[0].id:
+                order_adjustments.extend(
+                    {"kind": row.kind, "amount": row.amount, "reason": row.reason,
+                     "source_language": ((adjustment_actors[row.id].preferred_language
+                                          or adjustment_actors[row.id].lang)
+                                         if adjustment_actors.get(row.id) else None)}
+                    for row in adjustments if row.order_id is None
+                )
+            breakdown = pay_explainer.build_order_breakdown(
+                raw_order, member_id, order_adjustments, approvers
+            )
+            if breakdown:
+                order_breakdowns.append(breakdown)
+        period_name = selected_period
+        if order_id is not None:
+            period_name = f"Order #{order_id}"
+        breakdown = pay_explainer.build_period_breakdown(period_name, order_breakdowns)
+        if not breakdown:
+            return {"status": "no_payout", "member_id": member_id}
+        if order_id is None:
+            other_periods = []
+            grouped = {}
+            for row in pay_orders:
+                key = _period_for_timestamp(row.data.get("payout_at") or row.created)
+                grouped.setdefault(key, []).append(row.id)
+            for key, ids in sorted(grouped.items(), reverse=True):
+                if key == selected_period:
+                    continue
+                other_periods.append(f"{key} (orders {', '.join('#' + str(oid) for oid in ids[:3])})")
+                if len(other_periods) == 3:
+                    break
+        else:
+            other_periods = []
+        breakdown["other_periods"] = ", ".join(other_periods) or "-"
+        translated = pay_explainer.translated_reasons(breakdown, user.get("lang") or "en")
+        message, voice_summary = pay_explainer.render_breakdown(
+            breakdown, user.get("lang") or "en", translated
+        )
+        return {"status": "ok", "member_id": member_id, "period": selected_period,
+                "breakdown": breakdown, "message": message, "voice_summary": voice_summary}
 
 def seller_home(user, now=None):
     """Build the member's private live summary from her own tasks, pay lines and ledger events."""
@@ -1657,13 +2153,51 @@ TASK_LEAD_DAYS = int(os.getenv("TASK_REMIND_DAYS", "1"))          # remind membe
 SAMPLE_NUDGE_MIN = int(os.getenv("SAMPLE_NUDGE_MINUTES", "60"))    # nudge the leader before the officer escalation fires
 PAYOUT_NUDGE_H = int(os.getenv("PAYOUT_NUDGE_HOURS", "24"))
 COOLDOWN_H = int(os.getenv("REMINDER_COOLDOWN_HOURS", "24"))       # the same reminder is not repeated inside this window
+BUYER_DELIVERY_REMINDER_H = int(os.getenv("BUYER_DELIVERY_REMINDER_HOURS", "24"))
 def _once(o, key, now):
     rem = dict(o.data.get("reminders", {}))
     if now - rem.get(key, 0) < COOLDOWN_H * 3600: return False
     rem[key] = now; _set(o, reminders=rem); return True
+
+def _buyer_delivery_reminder_key(order, now):
+    if order.status == "ready_for_delivery":
+        return "ready_for_delivery"
+    if order.status == "dispatched":
+        shipments = (order.data.get("delivery") or {}).get("shipments", [])
+        if shipments and now - float(shipments[-1].get("ts") or now) >= 6 * 3600:
+            return f"dispatched:{shipments[-1].get('i', len(shipments) - 1)}"
+    if order.status == "partially_delivered":
+        shipments = (order.data.get("delivery") or {}).get("shipments", [])
+        signed = shipments[-1].get("signoff") if shipments else None
+        if signed and now - float(signed.get("ts") or now) >= 6 * 3600:
+            return f"partial:{shipments[-1].get('i', len(shipments) - 1)}"
+    due = order.data.get("due_at")
+    if order.status in ("in_production", "settled") and due is not None:
+        if float(due) - now <= BUYER_DELIVERY_REMINDER_H * 3600:
+            return "delivery_due"
+    return None
+
+def _claim_buyer_reminder(s, buyer_id, order_id, key, now):
+    try:
+        with s.begin_nested():
+            s.add(db.BuyerReminder(
+                buyer_id=buyer_id, order_id=order_id, reminder_key=key,
+                attempted_at=now, sent=False,
+            ))
+            s.flush()
+    except IntegrityError:
+        return None
+    return s.scalars(select(db.BuyerReminder).where(
+        db.BuyerReminder.order_id == order_id,
+        db.BuyerReminder.reminder_key == key,
+    )).first()
+
 def run_reminders(now=None):
     """Send every due reminder once per cooldown. Returns counts per type. Idempotent: safe to call every few minutes."""
-    now = time.time() if now is None else now; c = {"task_due": 0, "deadline_risk": 0, "sample_review": 0, "payout_approval": 0}
+    now = time.time() if now is None else now
+    c = {"task_due": 0, "deadline_risk": 0, "sample_review": 0,
+         "payout_approval": 0, "buyer_delivery": 0}
+    buyer_jobs = []
     with db.S() as s:
         for o in s.scalars(select(db.Order).where(db.Order.status.in_(("in_production", "payout_pending")))):
             dl = _days_left(o, now)
@@ -1709,7 +2243,67 @@ def run_reminders(now=None):
                             units=sum(int(line["accepted"]) + int(line.get("pending", 0)) for line in lines),
                             pending=sum(int(line.get("pending", 0)) for line in lines)))
                         c["payout_approval"] += 1
+        buyer_orders_to_check = s.scalars(select(db.Order).where(
+            db.Order.status.in_((
+                "in_production", "settled", "ready_for_delivery",
+                "dispatched", "partially_delivered",
+            ))
+        ))
+        for order in buyer_orders_to_check:
+            buyer = s.get(db.User, order.buyer_id)
+            if not buyer or buyer.role != "buyer" or not buyer.active:
+                continue
+            if not buyer.buyer_reminders_enabled:
+                continue
+            key = _buyer_delivery_reminder_key(order, now)
+            if not key:
+                continue
+            reminder = _claim_buyer_reminder(s, buyer.id, order.id, key, now)
+            if reminder:
+                buyer_jobs.append({
+                    "reminder_id": reminder.id, "phone": buyer.phone,
+                    "language": buyer.preferred_language or buyer.lang or "en",
+                    "order": order.id, "product": (order.data.get("order") or {}).get("product", "Order"),
+                    "ordered": int((order.data.get("order") or {}).get("qty") or 0),
+                    "delivered": int((order.data.get("delivery") or {}).get("delivered") or 0),
+                    "status": order.status,
+                })
         s.commit()
+    for job in buyer_jobs:
+        language = "hi" if job["language"] == "hing" else job["language"]
+        sid = os.getenv(f"TWILIO_BUYER_REMINDER_CONTENT_SID_{language.upper()}", "").strip()
+        labels = i18n.LANGUAGE_CONFIG.get("buyer_status_labels", {})
+        status = labels.get(language, labels.get("en", {})).get(
+            job["status"], labels.get("en", {}).get(job["status"], job["status"])
+        )
+        try:
+            preview = i18n.t(
+                "buyer_delivery_reminder_preview", language,
+                order=job["order"], product=job["product"], status=status,
+                delivered=job["delivered"], ordered=job["ordered"],
+            )
+            if not pay_explainer.preserves_number_sequences(
+                    f"{job['order']} {job['delivered']} {job['ordered']}", preview):
+                raise ValueError("Localized reminder did not preserve its numbers")
+            sent = bool(sid) and notify.send_template(job["phone"], sid, {
+                "1": str(job["order"]), "2": str(job["product"]),
+                "3": status, "4": str(job["delivered"]),
+                "5": str(job["ordered"]),
+            })
+        except (KeyError, TypeError, ValueError):
+            sent = False
+            log.warning("Buyer delivery reminder could not be rendered")
+        if not sid:
+            log.warning("Buyer delivery reminder template SID is not configured")
+        if not sent:
+            log.warning("Buyer delivery reminder delivery failed")
+        else:
+            c["buyer_delivery"] += 1
+        with db.S() as s:
+            reminder = s.get(db.BuyerReminder, job["reminder_id"])
+            if reminder:
+                reminder.sent = sent
+                s.commit()
     return {**c, "escalated": escalate_overdue()}
 
 # ---- escalation (like MaaSakhi's unattended-alert escalation): leader does not act -> mission officer is told, with no names or pay ----
@@ -1739,7 +2333,7 @@ def escalate_overdue(minutes=None):
 # ---- language, WhatsApp self-registration, owner role switch ----
 def set_lang(user, lang):
     with db.S() as s:
-        u = s.get(db.User, user["id"]); u.lang = lang
+        u = s.get(db.User, user["id"]); u.lang = lang; u.preferred_language = lang
         LED.append("user.language_changed", {"lang": lang}, f"{user['role']}:{user['id']}", s=s)
         s.commit()
 
@@ -2061,6 +2655,41 @@ def leader_price_calculate(user, product, qty, offered):
         price = E.price_check(qty, **card["cost"], offered=offered)
         return {"product": card["product"], "version": card["version"], "price": price}
 
+def leader_pricing_guardrails(user):
+    _leader_only(user)
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"],
+            db.Order.status.in_(("submitted", "quoted")),
+        ).order_by(db.Order.id.desc())))
+        flagged = []
+        for order in orders:
+            order_data = order.data or {}
+            details = order_data.get("order") or {}
+            card = order_data.get("rate_card") or ratecards.default_card(
+                order_data.get("product_key") or defaults.DEFAULT_PRODUCT
+            )
+            quantity = int(details.get("qty") or 0)
+            if quantity < 1:
+                continue
+            offered = E.price_check(
+                quantity, **card["cost"], offered=details.get("offered_price")
+            )
+            quote = order_data.get("quote")
+            quoted = E.price_check(quantity, **card["cost"], offered=quote) if quote else None
+            if not offered["below_floor"] and not (quoted and quoted["below_floor"]):
+                continue
+            flagged.append({
+                "order_id": order.id, "status": order.status,
+                "product": card["product"], "quantity": quantity,
+                "buyer_offer": offered, "quote": str(quote) if quote else None,
+                "quote_analysis": quoted,
+                "buyer_offer_below_floor": offered["below_floor"],
+                "quote_below_floor": bool(quoted and quoted["below_floor"]),
+                "override_reason": (order_data.get("guardrail_override") or {}).get("reason"),
+            })
+        return flagged
+
 def member_raise_concern(user, message):
     if user["role"] != "seller": raise Err(403, "Only members can raise a concern")
     message = str(message or "").strip()
@@ -2099,7 +2728,8 @@ def register_self(phone, name, role, skill=None, lang="en"):
         if not g: raise Err(409, "No group exists yet")
         member = role == "seller"
         u = db.User(phone=p, name=(str(name).strip()[:40] or "Guest"), role="seller" if member else "buyer", group_id=g.id if member else None,
-                    skills=[skill] if (member and skill) else [], capacity=30 if member else 0, consent_at=time.time(), lang=lang)
+                    skills=[skill] if (member and skill) else [], capacity=30 if member else 0, consent_at=time.time(),
+                    lang=lang, preferred_language=lang)
         s.add(u); s.flush(); LED.append("consent.recorded", {"purpose": "order processing and earnings records", "via": "whatsapp"}, f"{u.role}:{u.id}", s=s); s.commit()
         return {"id": u.id, "name": u.name, "role": u.role}
 
@@ -2149,7 +2779,8 @@ def resolve_join_request(user, request_id, approve):
         if existing: raise Err(409, "That phone number is already registered")
         if approve:
             member = db.User(phone=request.phone, name=request.name, role="seller", group_id=request.group_id,
-                             skills=[request.skill] if request.skill else [], capacity=30, active=True, lang=request.lang)
+                             skills=[request.skill] if request.skill else [], capacity=30, active=True, lang=request.lang,
+                             preferred_language=request.lang)
             s.add(member); s.flush()
             member_state = s.get(db.ChatState, request.phone) or db.ChatState(
                 phone=request.phone, updated_at=time.time()

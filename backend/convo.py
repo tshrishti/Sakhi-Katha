@@ -3,16 +3,23 @@ leader review -> member tasks -> earnings. It remembers the step per phone numbe
 dashboards and the typed commands, so permissions and the ledger are unchanged. handle() returns None when the old command handler should answer.
 The AI recommends and explains; the leader and the group decide. Nothing here sets anyone's pay."""
 import datetime, os, re, time
+from dataclasses import dataclass
 from decimal import Decimal as D
 from sqlalchemy import select
 import db, defaults, engine as E, i18n, llm, screening, svc
+import pay_explainer
+import buyer_bot
 
 TTL = max(1, int(os.getenv("CHAT_TTL_MIN", "30"))) * 60
+@dataclass(frozen=True)
+class VoiceReplay:
+    text: str
+
 GREET = {"hi", "hii", "hiii", "hello", "hey", "hlo", "namaste", "namaskar", "menu", "start", "नमस्ते", "हेलो", "हाय", "मेनू", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ"}
 STOP = {"cancel", "exit", "stop", "reset"}
-YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "ಇಲ್ಲ"}
+YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "होय", "হ্যাঁ", "ஆம்", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "না", "இல்லை", "ಇಲ್ಲ"}
 CMDS = {"buyer": {"status", "accept", "group", "help"},
-        "leader": {"orders", "quote", "plan", "start", "pass", "rework", "risk", "progress", "checklist", "payout", "approve", "resolve", "accept", "join", "help"},
+        "leader": {"orders", "quote", "plan", "start", "pass", "rework", "risk", "progress", "checklist", "payout", "approve", "resolve", "accept", "join", "buyerrequests", "help"},
         "seller": {"tasks", "earnings", "done", "sample", "checklist", "accept", "decline", "approve", "dispute", "help", "lang", "language"}}
 EARN_WORDS = ("kitna", "kamaya", "earnings", "paise", "earned", "कमाई", "कमाया")
 MENUS = {"buyer": [("new", "Place an order"), ("check", "Check my orders"), ("talk", "Talk to the group"), ("dashboard", "Open my dashboard")],
@@ -99,12 +106,313 @@ def _choose(options, t):
     return None
 def _is_command(role, w):
     if not w: return False
-    return w[0] in CMDS.get(role, ()) or (role == "seller" and any(x in w for x in EARN_WORDS))
+    return (w[0] in CMDS.get(role, ())
+            or (role == "seller" and (
+                any(x in w for x in EARN_WORDS) or pay_explainer.detect_intent(" ".join(w))
+            )))
 def _looks_like_order(t):
     return E.parse_order(t or "")["order"]["qty"] is not None or (any(c.isdigit() for c in (t or "")) and len((t or "").split()) >= 5)
 def _opts(pairs): return "\n".join(f"{i}. {lab}" for i, (_, lab) in enumerate(pairs, 1))
 def _pick_order(rows, t):
     t = (t or "").strip().lstrip("#"); return next((x for x in rows if str(x["id"]) == t or str(x.get("order_id")) == t), None)
+
+def _buyer_lang(u): return u.get("preferred_language") or u.get("lang") or "en"
+
+def _buyer_status_line(v, lang):
+    order, delivery = v["order"], v.get("delivery") or {}
+    ordered = int(order.get("qty") or delivery.get("ordered") or 0)
+    delivered = int(delivery.get("delivered") or 0)
+    remaining = max(ordered - delivered, 0)
+    return buyer_bot.render(
+        "buyer_status_line", lang,
+        number_values=[v["id"], ordered, delivered, remaining],
+        order=v["id"], product=order.get("product") or v.get("product") or "Order",
+        quantity=ordered, status=buyer_bot.status_label(v["status"], lang),
+        delivered=delivered, ordered=ordered, remaining=remaining,
+    )
+
+def _buyer_order_list(rows, lang):
+    return "\n".join(_buyer_status_line(row, lang) for row in rows[:8])
+
+def _buyer_status(u, text):
+    lang = _buyer_lang(u)
+    rows = svc.buyer_orders(u)
+    order_id = buyer_bot.order_number(text)
+    if order_id is not None:
+        order = next((row for row in rows if row["id"] == order_id), None)
+        if not order: return i18n.t("buyer_status_none", lang)
+        return _buyer_status_line(order, lang)
+    if not rows: return i18n.t("buyer_status_empty", lang)
+    return _buyer_order_list(rows, lang)
+
+def _reorder_prompt(u, phone, source_order_id):
+    lang = _buyer_lang(u)
+    try:
+        previous = svc.buyer_reorder_data(u, source_order_id)
+    except svc.Err:
+        return i18n.t("buyer_status_none", lang)
+    order = dict(previous["order"])
+    quantity = int(order.get("qty") or 0)
+    price = order.get("offered_price") or 0
+    days = int(order.get("deadline_days") or 0)
+    if days > 0:
+        order["delivery_date"] = (
+            datetime.date.today() + datetime.timedelta(days=days)
+        ).isoformat()
+    details = i18n.t(
+        "buyer_reorder_details", lang,
+        size=order.get("size") or "-",
+        colour=order.get("colour") or "-",
+        specs=order.get("specs") or order.get("specifications") or "-",
+        location=order.get("location") or order.get("delivery_address") or "-",
+        packaging=order.get("packaging") or "-",
+        date=order.get("delivery_date") or "-",
+    )
+    numbers = [previous["id"], quantity, price, days]
+    numbers.extend(re.findall(r"\d+", details))
+    data = {
+        "order": order, "buyer_name": u.get("name"),
+        "group_id": previous["group_id"], "source_order_id": previous["id"],
+    }
+    return _go(
+        phone, "repeat_confirm", data,
+        buyer_bot.render(
+            "buyer_reorder_confirm", lang, number_values=numbers,
+            previous=previous["id"], product=order.get("product") or "Order",
+            quantity=quantity, price=price, days=days, details=details,
+        ),
+    )
+
+def _start_reorder(u, phone, text):
+    rows, lang = svc.buyer_orders(u), _buyer_lang(u)
+    if not rows: return i18n.t("buyer_reorder_none", lang)
+    order_id = buyer_bot.order_number(text)
+    if order_id is not None:
+        if not any(row["id"] == order_id for row in rows):
+            return i18n.t("buyer_status_none", lang)
+        return _reorder_prompt(u, phone, order_id)
+    normalized = " ".join((text or "").casefold().split())
+    if any(term in normalized for term in ("last", "पिछला", "मागची", "আগের", "முந்தைய")):
+        return _reorder_prompt(u, phone, rows[0]["id"])
+    return _go(
+        phone, "buyer_reorder_pick", {"ids": [row["id"] for row in rows[:8]]},
+        i18n.t("buyer_order_list", lang, orders=_buyer_order_list(rows, lang)),
+    )
+
+def _begin_buyer_request(u, phone, text, request_kind):
+    rows, lang = svc.buyer_orders(u), _buyer_lang(u)
+    if not rows: return i18n.t("buyer_reorder_none", lang)
+    order_id = buyer_bot.order_number(text)
+    if order_id is not None:
+        if not any(row["id"] == order_id for row in rows):
+            return i18n.t("buyer_status_none", lang)
+        return _go(
+            phone, "buyer_request_details",
+            {"order_id": order_id, "kind": request_kind},
+            i18n.t("buyer_request_details", lang),
+        )
+    return _go(
+        phone, "buyer_request_pick",
+        {"ids": [row["id"] for row in rows[:8]], "kind": request_kind},
+        i18n.t("buyer_request_pick", lang,
+               request_type=i18n.t("buyer_request_" + request_kind, lang),
+               orders=_buyer_order_list(rows, lang)),
+    )
+
+def _buyer_intent(u, phone, text, intent):
+    lang = _buyer_lang(u)
+    if intent == "status": return _buyer_status(u, text)
+    if intent == "quote": return _start_buyer_quote(u, phone, text)
+    if intent == "reorder": return _start_reorder(u, phone, text)
+    if intent in ("cancel_request", "change_request"):
+        kind = "cancel" if intent == "cancel_request" else "change"
+        return _begin_buyer_request(u, phone, text, kind)
+    if intent in ("reminders_on", "reminders_off"):
+        enabled = intent == "reminders_on"
+        if svc.buyer_reminder_preference(u) == enabled:
+            return i18n.t("buyer_reminders_on" if enabled else "buyer_reminders_off", lang)
+        choice = i18n.t(
+            "buyer_reminder_choice_on" if enabled else "buyer_reminder_choice_off",
+            lang,
+        )
+        return _go(
+            phone, "buyer_reminder_pref_confirm", {"enabled": enabled},
+            i18n.t("buyer_reminder_pref_confirm", lang, choice=choice),
+        )
+    return None
+
+def _advance_buyer_quote(phone, data, lang):
+    if not data.get("product"):
+        products = "; ".join(
+            f"{index}. {item['label']}"
+            for index, item in enumerate(defaults.TEMPLATES.values(), 1)
+        )
+        return _go(phone, "buyer_quote_missing", {**data, "awaiting": "product"},
+                   i18n.t("buyer_quote_product", lang, products=products))
+    if not data.get("qty"):
+        return _go(phone, "buyer_quote_missing", {**data, "awaiting": "qty"},
+                   i18n.t("buyer_quote_quantity", lang))
+    if not data.get("deadline_days"):
+        return _go(phone, "buyer_quote_missing", {**data, "awaiting": "deadline_days"},
+                   i18n.t("buyer_quote_deadline", lang))
+    return _go(
+        phone, "buyer_quote_confirm", data,
+        buyer_bot.render(
+            "buyer_quote_confirm", lang,
+            number_values=[data["qty"], data["deadline_days"]],
+            product=data["product"], quantity=data["qty"], days=data["deadline_days"],
+        ),
+    )
+
+def _start_buyer_quote(u, phone, text):
+    extracted = llm.extract_details([text])
+    order = extracted["order"]
+    product_key = defaults.detect(order.get("product") or text)
+    data = {
+        "product": defaults.TEMPLATES[product_key]["label"] if product_key else None,
+        "qty": order.get("qty"),
+        "deadline_days": order.get("deadline_days"),
+    }
+    return _advance_buyer_quote(phone, data, _buyer_lang(u))
+
+def _step_buyer_quote_missing(u, phone, st, t, w, media):
+    data, lang = dict(st["data"]), _buyer_lang(u)
+    value = buyer_bot.normalize_digits(t).strip()
+    field = st["data"]["awaiting"]
+    if field == "product":
+        options = list(defaults.TEMPLATES)
+        if value.isdigit():
+            index = int(value) - 1
+            key = options[index] if 0 <= index < len(options) else None
+        else:
+            key = defaults.detect(value)
+        if key:
+            data["product"] = defaults.TEMPLATES[key]["label"]
+    else:
+        try:
+            number = int(value)
+        except ValueError:
+            number = E.parse_order(value)["order"].get(field)
+        if number and number > 0:
+            data[field] = number
+    return _advance_buyer_quote(phone, data, lang)
+
+def _step_buyer_quote_confirm(u, phone, st, t, w, media):
+    data, lang = st["data"], _buyer_lang(u)
+    answer = " ".join(buyer_bot.normalize_digits(t).strip().lower().split())
+    if answer in ("2", "no", "नहीं", "नही", "नाही", "नको", "না", "இல்லை"):
+        _clear(phone)
+        return i18n.t("buyer_request_cancelled", lang)
+    if answer not in ("1", "yes", "हाँ", "हो", "होय", "হ্যাঁ", "ஆம்"):
+        return _advance_buyer_quote(phone, data, lang)
+    try:
+        result = svc.buyer_quote(u, data)
+    except svc.Err as error:
+        if error.code == 409:
+            _clear(phone)
+            return i18n.t("buyer_group_required", lang)
+        raise
+    _clear(phone)
+    if result["status"] == "review":
+        return buyer_bot.render(
+            "buyer_quote_review", lang, number_values=[result["request_id"]],
+            request=result["request_id"],
+        )
+    return buyer_bot.render(
+        "buyer_quote_ready", lang,
+        number_values=[result["quote"], result["total"], result["quantity"],
+                       result["deadline_days"]],
+        product=result["product"], quote=result["quote"], total=result["total"],
+        quantity=result["quantity"], days=result["deadline_days"],
+    )
+
+def _step_buyer_reorder_pick(u, phone, st, t, w, media):
+    order_id = buyer_bot.order_number(t)
+    if order_id not in st["data"].get("ids", []):
+        return i18n.t("buyer_order_list", _buyer_lang(u),
+                      orders=_buyer_order_list(svc.buyer_orders(u), _buyer_lang(u)))
+    return _reorder_prompt(u, phone, order_id)
+
+def _step_buyer_request_pick(u, phone, st, t, w, media):
+    order_id = buyer_bot.order_number(t)
+    if order_id not in st["data"].get("ids", []):
+        lang = _buyer_lang(u)
+        return i18n.t(
+            "buyer_request_pick", lang,
+            request_type=i18n.t("buyer_request_" + st["data"]["kind"], lang),
+            orders=_buyer_order_list(svc.buyer_orders(u), lang),
+        )
+    return _go(
+        phone, "buyer_request_details",
+        {"order_id": order_id, "kind": st["data"]["kind"]},
+        i18n.t("buyer_request_details", _buyer_lang(u)),
+    )
+
+def _step_buyer_request_details(u, phone, st, t, w, media):
+    data, lang = dict(st["data"]), _buyer_lang(u)
+    message = (t or "").strip()
+    if message.casefold() in (
+            "skip", "none", "छोड़ें", "वगळा", "এড়িয়ে যান", "தவிர்க்கவும்"):
+        message = ""
+    if data["kind"] == "change" and not message:
+        return i18n.t("buyer_request_details", lang)
+    data["message"] = message[:500]
+    request_type = i18n.t("buyer_request_" + data["kind"], lang)
+    numbers = [data["order_id"]] + re.findall(r"\d+", message)
+    return _go(
+        phone, "buyer_request_confirm", data,
+        buyer_bot.render(
+            "buyer_request_confirm", lang, number_values=numbers,
+            request_type=request_type, order=data["order_id"],
+            details=message or i18n.t("buyer_request_no_details", lang),
+        ),
+    )
+
+def _buyer_request_confirmation(data, lang):
+    details = data.get("message") or i18n.t("buyer_request_no_details", lang)
+    numbers = [data["order_id"]] + re.findall(r"\d+", details)
+    return buyer_bot.render(
+        "buyer_request_confirm", lang, number_values=numbers,
+        request_type=i18n.t("buyer_request_" + data["kind"], lang),
+        order=data["order_id"], details=details,
+    )
+
+def _step_buyer_request_confirm(u, phone, st, t, w, media):
+    data, lang = st["data"], _buyer_lang(u)
+    answer = buyer_bot.normalize_digits(t).strip()
+    if answer == "2":
+        _clear(phone)
+        return i18n.t("buyer_request_cancelled", lang)
+    if answer != "1":
+        return _buyer_request_confirmation(data, lang)
+    request = svc.buyer_request_order_change(
+        u, data["order_id"], data["kind"], data.get("message", ""),
+    )
+    _clear(phone)
+    return buyer_bot.render(
+        "buyer_request_sent", lang,
+        number_values=[request["request_id"], request["order_id"]],
+        request=request["request_id"], order=request["order_id"],
+    )
+
+def _step_buyer_reminder_pref_confirm(u, phone, st, t, w, media):
+    lang = _buyer_lang(u)
+    answer = buyer_bot.normalize_digits(t).strip()
+    if answer == "1":
+        result = svc.set_buyer_reminders(u, st["data"]["enabled"])
+        _clear(phone)
+        return i18n.t(
+            "buyer_reminders_on" if result["enabled"] else "buyer_reminders_off",
+            lang,
+        )
+    if answer == "2":
+        _clear(phone)
+        return i18n.t("buyer_request_cancelled", lang)
+    choice = i18n.t(
+        "buyer_reminder_choice_on" if st["data"]["enabled"]
+        else "buyer_reminder_choice_off", lang,
+    )
+    return i18n.t("buyer_reminder_pref_confirm", lang, choice=choice)
 
 # ---------- reading what the user sent: text, voice transcript, photo, PDF ----------
 def _ingest(t, media):
@@ -117,7 +425,7 @@ def _ingest(t, media):
     if kind == "pdf":
         if not media.get("text"): return None, None, "I could not read any text in that PDF. Please send a photo of the order, a voice note, or type it."
         return (media["text"] + ("\n" + t if t else "")), {"source": "pdf", "extracted_text": media["text"][:3000], "media_url": media.get("url")}, None
-    if kind == "voice": return t, {"source": "voice", "transcript": t, "media_url": media.get("url")}, None
+    if kind == "voice": return t, {"source": "voice", "transcript": t}, None
     return t, {"source": "text", "text": t}, None
 
 # ---------- new order ----------
@@ -196,14 +504,8 @@ def _start_for_group(u, phone, d):
     return _go(phone, "details", d, "Tell me what you need. Include the product, quantity, price per piece and delivery date or days. You can send text, a voice note, photo or PDF. Reply 0 to go back or 9 for the menu.")
 
 def _start_order(u, phone, t, media):
-    if u["role"] == "buyer" and re.search(r"\b(same as last time|same order|wahi order phir se|pichli baar jaisa)\b", t or "", re.I):
-        previous = svc.last_order(u)
-        if previous:
-            d = {"parts": ["Repeat the last order"], "evidence": None, "buyer_name": u.get("name"),
-                 "order": previous["order"], "group_id": previous["group_id"]}
-            o = d["order"]
-            return _go(phone, "repeat_confirm", d,
-                       f"Repeat your last order: {o.get('qty')} {o.get('product')}, {o.get('colour') or 'no colour specified'}, Rs {o.get('offered_price')} each. 1 Yes  2 Change")
+    if u["role"] == "buyer" and buyer_bot.detect_intent(t) == "reorder":
+        return _start_reorder(u, phone, t)
     d = {"parts": [], "evidence": None, "buyer_name": u.get("name") if u["role"] == "buyer" else None}
     if t or media:
         txt, ev, err = _ingest(t, media)
@@ -270,6 +572,21 @@ def _step_confirm(u, phone, st, t, w, media):
         return "Okay, the order was not placed. Reply 1 to start another order or 9 for the menu."
     return "Please reply with:\n1. Confirm order\n2. Edit details\n3. Cancel order"
 
+
+def _step_voice_confirm(u, phone, st, t, w, media):
+    data = st["data"]
+    answer = " ".join((t or "").strip().lower().split())
+    if answer in YES:
+        _save(phone, data.get("prior_step"), data.get("prior_data") or {})
+        transcript = data["transcript"]
+        result = handle(u, phone, transcript, transcript.lower().split(),
+                        {"kind": "voice", "voice_confirmed": True})
+        return result if result is not None else VoiceReplay(transcript)
+    if answer in NO or answer in STOP:
+        _save(phone, data.get("prior_step"), data.get("prior_data") or {})
+        return i18n.t("voice_repeat", u["lang"])
+    return i18n.t("voice_confirmation", u["lang"], text=data["transcript"])
+
 def _step_group_pick(u, phone, st, t, w, media):
     d = st["data"]
     if not (t or "").strip().isdigit(): return _group_prompt(phone, d, svc.groups(), d.get("group_mode", "order"))
@@ -288,26 +605,42 @@ def _step_group_pick(u, phone, st, t, w, media):
     return _start_for_group(u, phone, d)
 
 def _step_repeat_confirm(u, phone, st, t, w, media):
-    d, answer = st["data"], " ".join((t or "").strip().lower().split())
+    d, answer = st["data"], " ".join(
+        buyer_bot.normalize_digits(t).strip().lower().split()
+    )
     if answer in YES: return _place(u, phone, d, d.get("group_id"))
     if answer in EDIT:
         _clear(phone)
         return _start_order(u, phone, "", None)
     if answer in NO or answer in STOP:
         _clear(phone); _save(phone, "menu", {})
-        return "Okay, no repeat order was placed. Reply 1 to start a new order or 9 for the menu."
-    return "Reply 1 to repeat the order, 2 to change the details, or 9 for the menu."
+        return i18n.t("buyer_request_cancelled", _buyer_lang(u))
+    if d.get("source_order_id"):
+        return _reorder_prompt(u, phone, d["source_order_id"])
+    return i18n.t(
+        "buyer_reorder_confirm", _buyer_lang(u),
+        previous=d.get("source_order_id", 0), product=d["order"].get("product") or "Order",
+        quantity=d["order"].get("qty") or 0, price=d["order"].get("offered_price") or 0,
+        days=d["order"].get("deadline_days") or 0,
+        details=i18n.t("buyer_reorder_details", _buyer_lang(u),
+                       size=d["order"].get("size") or "-",
+                       colour=d["order"].get("colour") or "-",
+                       specs=d["order"].get("specs") or d["order"].get("specifications") or "-",
+                       location=d["order"].get("location") or d["order"].get("delivery_address") or "-",
+                       packaging=d["order"].get("packaging") or "-",
+                       date=d["order"].get("delivery_date") or "-"),
+    )
 
 def _money(x): return f"{D(str(x)):.2f}".rstrip("0").rstrip(".")
 def _pricing_block(r, offered):
-    p, off = r["price"], D(str(offered)); floor = D(p["per_unit"]["floor"]); lines = [f"Cost to make one piece (material, labour, overhead): ₹{_money(D(p['per_unit']['material']) + D(p['per_unit']['labour']) + D(p['per_unit']['overhead']))}",
-                                                                                 f"Minimum sustainable price (with margin): ₹{_money(floor)} per piece", f"Offered price: ₹{_money(off)} per piece"]
-    if off < floor: lines.append(f"⚠️ Shortfall: ₹{_money(floor - off)} per piece. At this price the women would earn about ₹{_money(D(p['effective_hourly_at_offer']))} an hour against a target of ₹{_money(D(p['target_hourly']))}.")
+    p, off = r["price"], D(str(offered)); floor = D(p["per_unit"]["floor"]); lines = [f"Per piece: materials ₹{_money(p['per_unit']['material'])}, labour ₹{_money(p['per_unit']['labour'])}, overhead ₹{_money(p['per_unit']['overhead'])}, minimum group margin ₹{_money(p['per_unit']['minimum_margin'])}.",
+                                                                                 f"Minimum sustainable price: ₹{_money(floor)} per piece", f"Offered price: ₹{_money(off)} per piece"]
+    if p["below_floor"]: lines.append(f"⚠️ Shortfall: ₹{_money(p['per_unit']['shortfall'])} per piece (₹{_money(p['order_total']['shortfall'])} for this order). Estimated average effective hourly earning, based on configured total labor minutes: ₹{_money(D(p['effective_hourly_at_offer']))}/hour against a fair-wage target of ₹{_money(D(p['target_hourly']))}/hour.")
     else: lines.append("✅ The offer covers the minimum sustainable price.")
     lines.append("Delivery: " + ("✅ the group has the skills and capacity to deliver on time." if r["feasible"] else "⚠️ " + "; ".join(r["issues"])))
     if not r["feasible"] and r.get("options"):
         lines.append("Ways to make it work:"); lines += [f"{i}. {x['label']}" for i, x in enumerate(r["options"], 1)]
-    return "\n".join(lines), off < floor, p["suggested_counter"]
+    return "\n".join(lines), p["below_floor"], p["suggested_counter"]
 
 def _place(u, phone, d, group_id=None):
     o = dict(d["order"]); o["buyer_name"] = d["buyer_name"]
@@ -345,8 +678,17 @@ def _leader_do(u, phone, d, k, t):
                    i18n.t("quote_confirm", u["lang"], order=oid, price=price, total=total))
     return _quote(u, phone, oid, None)
 
-def _quote(u, phone, oid, price):
-    v = svc.quote(u, oid, price); _clear(phone)
+def _quote(u, phone, oid, price, override_reason=None, guardrail_alert=True):
+    try:
+        v = svc.quote(u, oid, price, override_reason, guardrail_alert)
+    except svc.Err as error:
+        if error.code != 428:
+            raise
+        return _go(
+            phone, "quote_override_reason", {"oid": oid, "price": price},
+            error.msg + "\n\n" + i18n.t("price_override_reason_again", u["lang"]),
+        )
+    _clear(phone)
     tail = f"\n\nWhen the buyer agrees, send ACCEPT {oid}." if _on_behalf(oid) else "\n\nThe buyer has been sent this quote."
     return f"✅ Quote of ₹{v['quote']} per piece recorded for order #{oid}." + tail
 def _on_behalf(oid):
@@ -369,6 +711,15 @@ def _step_quote_confirm(u, phone, st, t, w, media):
     return i18n.t("invalid_choice", u["lang"]) + "\n" + i18n.t(
         "quote_confirm", u["lang"], order=st["data"]["oid"],
         price=st["data"]["price"], total=st["data"]["total"])
+
+def _step_quote_override_reason(u, phone, st, t, w, media):
+    reason = str(t or "").strip()
+    if not reason or len(reason) > 300:
+        return i18n.t("price_override_reason_again", u["lang"])
+    return _quote(
+        u, phone, st["data"]["oid"], st["data"].get("price"), reason,
+        guardrail_alert=False,
+    )
 
 # ---------- check an existing order ----------
 def _card(u, v):
@@ -664,6 +1015,14 @@ def _step_cancel_from_menu(u, phone, st, t, w, media):
 
 def _back(u, phone, st):
     step, data = st["step"], st["data"]
+    if step == "buyer_request_confirm":
+        return _go(phone, "buyer_request_details",
+                   {k: v for k, v in data.items() if k != "message"},
+                   i18n.t("buyer_request_details", _buyer_lang(u)))
+    if step in ("buyer_quote_missing", "buyer_quote_confirm",
+                "buyer_reorder_pick", "buyer_request_pick",
+                "buyer_request_details", "buyer_reminder_pref_confirm"):
+        return _menu(u, phone)
     if step in ("missing", "details"):
         return _go(phone, "details", data, "Please share the order details again. Reply 0 to go back or 9 for the menu.")
     if step == "confirm":
@@ -679,7 +1038,7 @@ def _back(u, phone, st):
     if step == "work_order": return _work(u, phone)
     if step in ("work_pieces", "work_sample", "work_issue"): return _work(u, phone)
     if step == "earn_reason": return _earn(u, phone)
-    if step in ("quote_price", "review_act"): return _open(u, phone, data.get("oid", 0))
+    if step in ("quote_price", "quote_override_reason", "review_act"): return _open(u, phone, data.get("oid", 0))
     if step == "resolve_note": return _open(u, phone, data.get("oid", 0))
     if step == "review_pick": return _welcome(u)
     if step == "check_pick": return _welcome(u)
@@ -694,7 +1053,13 @@ def _menu(u, phone):
 
 STEPS = {"menu": _step_menu, "leader_more": _step_leader_more, "buyer_name": _step_buyer_name, "details": _step_details, "missing": _step_missing, "confirm": _step_confirm, "edit": _step_edit,
          "group_pick": _step_group_pick, "repeat_confirm": _step_repeat_confirm, "expired": _step_expired, "cancel_confirm": _step_cancel_confirm,
-         "quote_confirm": _step_quote_confirm, "start_confirm": _step_start_confirm, "payout_confirm": _step_payout_confirm, "payout_approve_confirm": _step_payout_approve_confirm,
+         "buyer_quote_missing": _step_buyer_quote_missing, "buyer_quote_confirm": _step_buyer_quote_confirm,
+         "buyer_reorder_pick": _step_buyer_reorder_pick, "buyer_request_pick": _step_buyer_request_pick,
+         "buyer_request_details": _step_buyer_request_details, "buyer_request_confirm": _step_buyer_request_confirm,
+         "buyer_reminder_pref_confirm": _step_buyer_reminder_pref_confirm,
+         "voice_confirm": _step_voice_confirm,
+         "quote_confirm": _step_quote_confirm, "quote_override_reason": _step_quote_override_reason,
+         "start_confirm": _step_start_confirm, "payout_confirm": _step_payout_confirm, "payout_approve_confirm": _step_payout_approve_confirm,
          "after_submit": _step_after_submit, "quote_price": _step_quote_price, "check_pick": _step_check_pick, "review_pick": _step_review_pick,
          "review_act": _step_review_act, "resolve_note": _step_resolve_note, "work_menu": _step_work_menu, "work_order": _step_work_order, "work_pieces": _step_work_pieces,
          "work_sample": _step_work_sample, "work_issue": _step_work_issue, "earn_act": _step_earn_act, "earn_reason": _step_earn_reason}
@@ -708,13 +1073,23 @@ def handle(u, phone, t, w, media):
     if role not in MENUS: return None
     kind = (media or {}).get("kind")
     active = st and st.get("step")
+    if kind == "voice" and not (media or {}).get("voice_confirmed") and (
+            active not in ("buyer_name", "details", "missing", "edit") or _is_command(role, w)):
+        prior_data = dict(st.get("data") or {}) if st else {}
+        transcript = (t or "")[:300]
+        return _go(phone, "voice_confirm", {"transcript": transcript, "prior_step": active,
+                                             "prior_data": prior_data},
+                   i18n.t("voice_confirmation", u["lang"], text=transcript))
     if active == "expired": return _step_expired(u, phone, st, t, w, media)
+    if role == "buyer" and active in (None, "menu"):
+        intent = buyer_bot.detect_intent(t)
+        if intent: return _buyer_intent(u, phone, t, intent)
     if word in ("menu", "9", "help"): return _menu(u, phone)
     if word in ("0", "back"): return _back(u, phone, st) if active else _menu(u, phone)
     if u["role"] == "buyer" and " ".join((t or "").lower().split()) in ("change group", "group change"):
         if active and active != "menu": return "Please finish this step or reply 9 for the menu before changing groups."
         return change_group(u, phone)
-    if word in STOP:
+    if word in STOP and active != "buyer_request_details":
         if word == "cancel" and len(w) > 1: return None
         if active and active not in ("menu", "cancel_confirm"):
             return _go(phone, "cancel_confirm", {"previous_step": active, "flow": st["data"]},

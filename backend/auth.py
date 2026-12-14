@@ -105,7 +105,9 @@ def current_user(request: Request):
             u.last_active_at = now
             s.commit()
         return {"id": u.id, "name": u.name, "role": u.role, "group_id": u.group_id,
-                "phone": u.phone, "lang": u.lang or "en", "consented": bool(u.consent_at)}
+                "phone": u.phone, "lang": u.preferred_language or u.lang or "en",
+                "preferred_language": u.preferred_language or u.lang or "en",
+                "consented": bool(u.consent_at)}
 
 def require(*roles):
     def dep(request: Request):

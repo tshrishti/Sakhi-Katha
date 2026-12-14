@@ -41,6 +41,10 @@ Outbound WhatsApp message language follows the recipient's saved language.
   Buyers, Pricing, and Alerts. Buyer contact is revealed only on explicit
   request and that access is recorded. Order notes are leader-only. Buyer
   payment records are informational; Sakhi Khata does not process payments.
+  Pricing shows the group's active rate-card assumptions and all open
+  below-floor offers/quotes with their cost breakdown, shortfall, and estimated
+  average hourly earning. A below-floor quote requires a reason and is written
+  to the audit ledger; the buyer is not automatically rejected.
 - **Member:** Home, My tasks, Earnings, Notices, and Me. Members see their own
   assignments and earnings, can accept or decline work, report progress,
   submit samples/issues, approve or dispute payouts, acknowledge leader
@@ -54,7 +58,7 @@ Outbound WhatsApp message language follows the recipient's saved language.
 
 `backend/main.py` exposes role-scoped endpoints for buyer home/products/groups,
 structured orders and ratings; leader team, buyer/contact, alerts, notices,
-leaves, pricing calculations, order notes, and buyer payment records; member
+leaves, pricing calculations and guardrail views, order notes, and buyer payment records; member
 home, tasks, earnings, notices, leaves, and private concerns; and officer
 aggregates and concerns. Role and group/order scope checks remain in the
 service layer. Contact reads write to `access_log`; personal phone numbers are
@@ -65,6 +69,29 @@ officers and omitted from leader event projections.
 order notes, one-time magic links, access logs, and member concerns alongside
 the existing group, user, order, OTP, and ledger tables. `create_all` creates
 the added tables for existing databases.
+
+## Price guardrails
+
+The leader Pricing tab uses the group's current approved rate card. The
+material cost, total labor minutes, fair-wage hourly rate, overhead percentage,
+and minimum-margin percentage are configurable in that group's existing rate
+card; product-template values in `backend/defaults.py` remain the defaults.
+Prices below the full floor show materials, labor, overhead, minimum margin,
+per-piece/order shortfall, and an estimated average hourly earning. The hourly
+estimate uses total configured product labor minutes, so it is an average, not
+a stage- or member-specific wage calculation.
+
+Below-floor buyer offers trigger a leader-only WhatsApp warning and appear in
+the leader Pricing tab. Quotes below floor are not sent until the leader gives
+a reason; that override is appended to the existing hash-chained ledger. No
+database migration or new environment variable is needed: cost assumptions
+remain in rate-card JSON and overrides use the existing ledger.
+
+Manual checks: submit a buyer order below floor and confirm only leaders see
+the WhatsApp breakdown; check exact-floor and above-floor offers in the Pricing
+calculator; try a below-floor quote without a reason (it must remain unsent),
+then with a reason (it should be sent and audited); verify the buyer order view
+does not expose cost, floor, margin, or effective hourly details.
 
 ## Localization and validation
 

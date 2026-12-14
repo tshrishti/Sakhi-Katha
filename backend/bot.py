@@ -4,10 +4,104 @@ Unknown numbers get nothing unless OPEN_REGISTRATION=1 (then they register thems
 import logging, time
 from sqlalchemy import select
 import auth, bootstrap, convo, db, i18n, svc
+import pay_explainer
 
 SEEN, PREF, ONB = set(), {}, {}
 SKILLS = {"1": "cutting", "2": "stitching", "3": "finishing", "4": "packing"}
 log = logging.getLogger("sakhi.bot")
+
+class BotMessage(str):
+    def __new__(cls, text, voice_text=None):
+        result = super().__new__(cls, text)
+        result.voice_text = voice_text
+        return result
+
+
+def _pay_flow(phone):
+    with db.S() as s:
+        state = s.get(db.ChatState, phone)
+        history = state.history if state and isinstance(state.history, list) else []
+        rows = [item for item in history if isinstance(item, dict)
+                and item.get("kind") == "pay_explainer"
+                and item.get("expires", 0) > time.time()]
+        return dict(rows[-1]) if rows else None
+
+
+def _save_pay_flow(phone, step, period=None, order_id=None):
+    with db.S() as s:
+        state = s.get(db.ChatState, phone) or db.ChatState(
+            phone=phone, step=None, data={}, history=[], lang="en", updated_at=time.time()
+        )
+        history = state.history if isinstance(state.history, list) else []
+        history = [item for item in history if not (
+            isinstance(item, dict) and item.get("kind") == "pay_explainer"
+        )]
+        history.append({
+            "kind": "pay_explainer", "step": step, "period": period,
+            "order_id": order_id, "expires": time.time() + convo.TTL,
+        })
+        state.history, state.updated_at = history[-20:], time.time()
+        s.merge(state); s.commit()
+
+
+def _clear_pay_flow(phone):
+    with db.S() as s:
+        state = s.get(db.ChatState, phone)
+        if not state or not isinstance(state.history, list):
+            return
+        state.history = [item for item in state.history if not (
+            isinstance(item, dict) and item.get("kind") == "pay_explainer"
+        )]
+        state.updated_at = time.time()
+        s.commit()
+
+
+def _pay_explanation_reply(user, period=None, order_id=None):
+    result = svc.member_pay_explanation(
+        user, order_id=order_id, period=period
+    )
+    if result["status"] != "ok":
+        _clear_pay_flow(auth.norm(user["phone"]))
+        return i18n.t("pay_no_payout", user["lang"])
+    _save_pay_flow(auth.norm(user["phone"]), "options",
+                   result.get("period"), order_id)
+    return BotMessage(result["message"], result["voice_summary"])
+
+
+def _pay_explainer_message(user, phone, text):
+    flow = _pay_flow(phone)
+    if pay_explainer.detect_intent(text):
+        return _pay_explanation_reply(
+            user, period=pay_explainer.requested_period(text),
+            order_id=pay_explainer.requested_order_id(text),
+        )
+    if not flow:
+        return None
+    normalized = " ".join((text or "").strip().lower().split())
+    if flow.get("step") == "concern":
+        if not normalized:
+            return i18n.t("pay_concern_prompt", user["lang"])
+        svc.member_raise_concern(user, text)
+        _clear_pay_flow(phone)
+        return i18n.t("pay_concern_sent", user["lang"])
+    if normalized in ("1", "concern", "wrong", "raise a concern", "चिंता",
+                      "चिंता दर्ज करें", "तक्रार", "উদ্বেগ", "கவலை"):
+        _save_pay_flow(phone, "concern", flow.get("period"), flow.get("order_id"))
+        return i18n.t("pay_concern_prompt", user["lang"])
+    if normalized in ("2", "hear", "again", "hear this again", "पुन्हा ऐका",
+                      "আবার শুনুন", "மீண்டும் கேளுங்கள்", "फिर से सुनें"):
+        return _pay_explanation_reply(
+            user, period=flow.get("period"), order_id=flow.get("order_id")
+        )
+    selected_order = pay_explainer.requested_order_id(text)
+    selected_period = pay_explainer.requested_period(text)
+    if selected_order or selected_period:
+        return _pay_explanation_reply(user, period=selected_period, order_id=selected_order)
+    if flow.get("step") == "options" and convo._is_command("seller", normalized.split()):
+        _clear_pay_flow(phone)
+        return None
+    return i18n.t("pay_choice_prompt", user["lang"])
+
 
 def _id(w):
     try: return int(w[1])
@@ -18,15 +112,27 @@ def _fmt(v):
     return f"#{v['id']} {v['order']['qty']} pcs Rs {v['order']['offered_price']} [{_st(v)}]" + (f" quote Rs {v['quote']}" if v.get("quote") else "") + extra
 def _mine(u, oid): return next((x for x in svc.my_orders(u) if x["id"] == oid), None)
 
+
+def _pay_slip_request(text):
+    normalized = " ".join((text or "").lower().split())
+    return pay_explainer.detect_intent(text) or any(term in normalized for term in (
+        "earnings", "kitna", "kamaya", "paise", "earned", "कमाई", "कमाया",
+        "hear this again", "फिर से सुनें", "पुन्हा ऐका", "আবার শুনুন", "மீண்டும் கேளுங்கள்",
+    ))
+
+
 def _buyer(u, t, w, media):
     c = w[0] if w else ""
-    if c == "status": return "\n".join(_fmt(v) for v in svc.my_orders(u)) or "No orders yet."
+    if c == "status": return convo._buyer_status(u, t)
     if c == "accept": v = svc.accept_quote(u, _id(w)); return f"Order #{v['id']} confirmed at Rs {v['quote']}. The group will start soon."
     if c == "received":
         if len(w) < 3 or not w[2].isdigit(): raise svc.Err(422, "Send RECEIVED <order> <pieces that arrived>, e.g. RECEIVED 12 190")
         v = svc.signoff(u, _id(w), w[2], " ".join(t.split()[3:]), "final" in w[3:]); d = v["delivery"]
         return f"Thank you. Order #{v['id']}: {d['delivered']} of {d['ordered']} pieces received. Status: {_st(v)}."
-    if c == "cancel": v = svc.cancel(u, _id(w), " ".join(t.split()[2:])); return f"Order #{v['id']} cancelled."
+    if c == "cancel":
+        return convo._begin_buyer_request(
+            u, auth.norm(u["phone"]), t, "cancel"
+        )
     if c == "rate":
         if len(w) < 3: raise svc.Err(422, "Send RATE <order> <1-5> [comment]")
         result = svc.rate_buyer_group(u, _id(w), w[2], " ".join(t.split()[3:]))
@@ -51,6 +157,39 @@ def _checklist(u, w, t):
 
 def _leader(u, t, w, media):
     c = w[0] if w else ""
+    if c == "buyerrequests":
+        rows = svc.leader_buyer_requests(u)
+        if not rows:
+            return i18n.t("buyer_requests_empty", u["lang"])
+        lines = []
+        for request in rows:
+            details = request["details"] or {}
+            if request["kind"] == "quote_review":
+                reason = i18n.t(
+                    "buyer_quote_review_reason_" +
+                    details.get("review_reason", "cannot_evaluate"),
+                    u["lang"],
+                )
+                summary = i18n.t(
+                    "buyer_request_quote_summary", u["lang"],
+                    product=details.get("product") or "-",
+                    quantity=details.get("qty") or "-",
+                    days=details.get("deadline_days") or "-",
+                    reason=reason,
+                )
+            else:
+                summary = details.get("message") or i18n.t(
+                    "buyer_request_no_details", u["lang"]
+                )
+            lines.append(i18n.t(
+                "buyer_request_queue_line", u["lang"],
+                request=request["id"],
+                buyer=request.get("buyer_name") or "Buyer",
+                request_type=i18n.t("buyer_request_" + request["kind"], u["lang"]),
+                order=request["order_id"] or "-",
+                summary=summary,
+            ))
+        return i18n.t("buyer_requests_header", u["lang"]) + "\n" + "\n".join(lines)
     if c == "join":
         if len(w) != 3 or not w[1].isdigit() or w[2] not in ("1", "2"):
             raise svc.Err(422, "Send JOIN <request number> 1 to approve or 2 to reject")
@@ -60,7 +199,12 @@ def _leader(u, t, w, media):
     if c == "accept": v = svc.accept_quote(u, _id(w)); return f"Recorded: the buyer accepted order #{v['id']} at Rs {v['quote']}. Send PLAN {v['id']}."
     if c == "orders": return "\n".join(_fmt(v) for v in svc.my_orders(u)[:8]) or "No orders."
     if c == "checklist": return _checklist(u, w, t)
-    if c == "quote": v = svc.quote(u, _id(w), w[2] if len(w) > 2 else None); return f"Quote Rs {v['quote']} sent. Floor price is Rs {v['price']['per_unit']['floor']}. At the buyer's offer the women earn Rs {v['price']['effective_hourly_at_offer']}/hr."
+    if c == "quote":
+        reason = " ".join(w[4:]) if len(w) > 4 and w[3].lower() == "reason" else None
+        v = svc.quote(u, _id(w), w[2] if len(w) > 2 else None, reason)
+        return (f"Quote Rs {v['quote']} sent. Floor price is Rs {v['price']['per_unit']['floor']}. "
+                f"Estimated average effective hourly earning at the buyer's offer: "
+                f"Rs {v['price']['effective_hourly_at_offer']}/hr.")
     if c == "plan":
         v = svc.plan(u, _id(w)); a = v["plan"]
         return "\n".join(f"{x['name']}: {x['stage']} x{x['units']}" for x in a["assignments"]) + ("\nRISK: " + "; ".join(a["issues"]) if a["issues"] else "") + f"\nSend START {v['id']} to approve."
@@ -114,6 +258,9 @@ def _seller(u, t, w, media):
         if result.get("measuring_card_tip"):
             message += "\n" + i18n.t("measuring_card_tip", L, url=result["measuring_card_url"])
         return message
+    explanation = _pay_explainer_message(u, auth.norm(u["phone"]), t)
+    if explanation is not None:
+        return explanation
     if c == "tasks": return "\n".join(i18n.t("task_line", L, o=x["order_id"], stage=i18n.stage(x["stage"], L), n=x["units"], pay=x["expected_pay"], done=x["done"], st=x["status"].replace("_", " ")) for x in svc.tasks(u)) or i18n.t("no_tasks", L)
     if c in ("earnings", "kitna", "kamaya", "paise") or (c not in ("dispute", "approve", "accept", "decline", "tasks", "done", "sample") and any(x in w for x in ("kitna", "kamaya", "earnings", "paise", "earned", "कमाई", "कमाया"))):
         return "\n".join(f"Order #{e['order_id']}: {e['explain']}" for e in svc.earnings(u)) or i18n.t("no_earn", L)
@@ -191,8 +338,8 @@ def _onboard(phone, t, msg_id):
     word = " ".join(text.lower().split())
     if state["expired"]:
         return i18n.t("session_expired", lang) + "\n" + i18n.t("welcome_language", lang)
-    if word in ("english", "hindi", "hinglish"):
-        lang = i18n.LANGS[word]
+    if word in i18n.LANGUAGE_ALIASES:
+        lang = i18n.LANGUAGE_ALIASES[word]
         if step == "onboard_lang":
             _onboard_save(phone, "onboard_name", {"lang": lang}, lang)
             return i18n.t("ask_name", lang)
@@ -237,8 +384,13 @@ def _onboard(phone, t, msg_id):
         }[previous]
         return prompt
     if step == "onboard_lang":
-        code = i18n.LANGS.get(word)
-        if not code:
+        code = None
+        if word.isdigit():
+            index = int(word) - 1
+            code = i18n.LANGUAGE_CODES[index] if 0 <= index < len(i18n.LANGUAGE_CODES) else None
+        else:
+            code = i18n.LANGS.get(word)
+        if code not in i18n.LANGUAGE_CODES:
             return i18n.t("invalid_choice", "en") + "\n" + i18n.t("welcome_language", "en")
         _onboard_save(phone, "onboard_name", {"lang": code}, code)
         return i18n.t("ask_name", code)
@@ -374,9 +526,11 @@ def _pending_action(user, phone, text):
             response = i18n.t("talk_requested" if delivered else "talk_unavailable", user["lang"])
             return response + (("\n" + extra) if extra else "")
         if choice == 3:
-            svc.cancel(user, oid, "Cancelled by buyer")
+            response = convo._begin_buyer_request(
+                user, phone, str(oid), "cancel"
+            )
             extra = _pending_remove(user, phone, selected)
-            return i18n.t("order_cancelled", user["lang"], order=oid) + (("\n" + extra) if extra else "")
+            return response + (("\n" + extra) if extra else "")
         return i18n.t("invalid_choice", user["lang"]) + "\n" + i18n.action_text(selected, user["lang"])
     if kind == "task":
         if choice == 1:
@@ -444,7 +598,7 @@ def handle(sender, text, msg_id=None, media=None):
             x.last_active_at = time.time()
             s.commit()
         u = {"id": x.id, "name": x.name, "role": x.role, "group_id": x.group_id, "preferred_group_id": x.preferred_group_id,
-             "phone": x.phone, "lang": x.lang or "en"} if x else None
+             "phone": x.phone, "lang": x.preferred_language or x.lang or "en"} if x else None
     t = (text or "").strip()
     if not u:
         if svc.pending_join_request(phone):
@@ -459,6 +613,24 @@ def handle(sender, text, msg_id=None, media=None):
                 return i18n.t("unregistered", "en")
         return i18n.t("unregistered", "en")
     w = t.lower().split()
+    if (media or {}).get("kind") == "voice" and not (media or {}).get("voice_confirmed"):
+        try:
+            voice_reply = convo.handle(u, phone, t, w, media)
+            if isinstance(voice_reply, convo.VoiceReplay):
+                return handle(sender, voice_reply.text, None,
+                              {"kind": "voice", "voice_confirmed": True})
+            if voice_reply is not None:
+                return voice_reply
+        except svc.Err as e:
+            return f"Not done: {e.msg}"
+        except Exception:
+            log.exception("voice conversation step failed")
+            convo._clear(phone)
+            return i18n.t("try_again", u["lang"])
+    if u["role"] == "seller":
+        pay_reply = _pay_explainer_message(u, phone, t)
+        if pay_reply is not None:
+            return pay_reply
     if u["role"] == "leader" and w:
         with db.S() as s:
             state = s.get(db.ChatState, phone)
@@ -474,10 +646,12 @@ def handle(sender, text, msg_id=None, media=None):
             r = svc.switch_owner_role(u, w[1] if len(w) > 1 else "")
             return i18n.t("owner_role_changed", u["lang"], role=r)
         except svc.Err as e: return f"Not done: {e.msg}"
-    if w and w[0] in ("lang", "language", "bhasha", "भाषा") or (len(w) == 1 and w[0] in ("hindi", "english", "hinglish")):
+    if (w and w[0] in ("lang", "language", "bhasha", "भाषा")) or (
+            len(w) == 1 and w[0] in i18n.LANGUAGE_ALIASES):
         code = i18n.LANGS.get(w[-1]) if len(w) > 0 and w[-1] in i18n.LANGS else None
-        if not code: return i18n.t("menu", u["lang"])
-        svc.set_lang(u, code); return i18n.t("lang_set", code)
+        if not code: return i18n.t("welcome_language", u["lang"])
+        svc.set_lang(u, code)
+        return i18n.t("lang_set", code, language=i18n.language_name(code))
     if w and w[0] in ("web", "link", "login"):
         link = svc.issue_magic_link(phone)
         return (f"Your secure sign-in link (valid for {max(1, link['expires_in'] // 60)} minutes):\n{link['url']}"
@@ -501,6 +675,8 @@ def handle(sender, text, msg_id=None, media=None):
             return i18n.t("try_again", u["lang"])
         if pending_reply is not None: return pending_reply
         r = convo.handle(u, phone, t, w, media)                                   # guided conversation first; typed commands remain the fallback
+        if isinstance(r, convo.VoiceReplay):
+            return handle(sender, r.text, None, {"kind": "voice", "voice_confirmed": True})
         if r is not None: return r
     except svc.Err as e:
         return f"Not done: {e.msg}"
@@ -512,3 +688,12 @@ def handle(sender, text, msg_id=None, media=None):
         return out
     except svc.Err as e:
         return f"Not done: {e.msg}"
+
+
+def language_for_sender(sender):
+    phone = auth.norm(sender)
+    with db.S() as s:
+        user = s.scalars(select(db.User).where(
+            db.User.phone == phone, db.User.active == True
+        )).first()  # noqa: E712
+        return (user.preferred_language or user.lang or "en") if user else None

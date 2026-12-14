@@ -117,19 +117,43 @@ def parse_order(text):
 
 # ---------- 2. price check ----------
 def price_check(qty, material, minutes, hourly, overhead_pct, margin_pct, offered):
-    qty, material, offered = int(qty), D(str(material)), D(str(offered))
-    labour = q(D(str(hourly)) * D(str(minutes)) / 60)
+    qty = int(qty)
+    material, offered = D(str(material)), D(str(offered))
+    minutes, hourly = D(str(minutes)), D(str(hourly))
+    overhead_pct, margin_pct = D(str(overhead_pct)), D(str(margin_pct))
+    inputs = (material, offered, minutes, hourly, overhead_pct, margin_pct)
+    if qty < 1 or any(not value.is_finite() for value in inputs):
+        raise ValueError("Price inputs must be finite and quantity must be positive")
+    if material < 0 or offered <= 0 or minutes <= 0 or hourly <= 0:
+        raise ValueError("Material must be non-negative; offer, minutes and hourly rate must be positive")
+    if not D(0) <= overhead_pct <= D(100) or not D(0) <= margin_pct <= D(100):
+        raise ValueError("Overhead and margin must be between zero and one hundred percent")
+
+    labour = q(hourly * minutes / 60)
     cost = material + labour
-    with_oh = q(cost * (1 + D(str(overhead_pct)) / 100))
-    floor = q(with_oh * (1 + D(str(margin_pct)) / 100))
-    eff_hourly = q((offered - material) / (D(str(minutes)) / 60))
+    overhead_factor = 1 + overhead_pct / 100
+    margin_factor = 1 + margin_pct / 100
+    with_oh = q(cost * overhead_factor)
+    floor = q(with_oh * margin_factor)
+    effective_labor_budget = offered / (overhead_factor * margin_factor) - material
+    eff_hourly = q(effective_labor_budget / (minutes / 60))
+    shortfall = max(D(0), floor - offered)
     counter = (floor / 5).to_integral_value(rounding="ROUND_CEILING") * 5
     return {
-        "per_unit": {"material": str(material), "labour": str(labour), "overhead": str(with_oh - cost), "floor": str(floor)},
-        "order_total": {"offered": str(q(offered * qty)), "cost_before_margin": str(q(with_oh * qty)), "floor": str(q(floor * qty))},
-        "offered": str(offered), "loss_making": offered < with_oh,
+        "per_unit": {
+            "material": str(material), "labour": str(labour),
+            "overhead": str(q(with_oh - cost)), "minimum_margin": str(q(floor - with_oh)),
+            "floor": str(floor), "shortfall": str(q(shortfall)),
+        },
+        "order_total": {
+            "offered": str(q(offered * qty)), "cost_before_margin": str(q(with_oh * qty)),
+            "minimum_margin": str(q((floor - with_oh) * qty)), "floor": str(q(floor * qty)),
+            "shortfall": str(q(shortfall * qty)),
+        },
+        "offered": str(offered), "below_floor": offered < floor,
+        "loss_making": offered < with_oh,
         "effective_hourly_at_offer": str(eff_hourly), "target_hourly": str(hourly),
-        "pay_gap_pct": str(q((1 - eff_hourly / D(str(hourly))) * 100)),
+        "pay_gap_pct": str(q((1 - eff_hourly / hourly) * 100)),
         "suggested_counter": str(counter),
     }
 

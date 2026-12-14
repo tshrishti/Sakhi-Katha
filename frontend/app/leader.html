@@ -46,7 +46,7 @@ function fitCheckMarkup(o){
  <p class="muted">This is advice only. The group decides before sending a quote.</p><button class="secondary" onclick="checkFit(${o.id})">Check again</button></section>`;
 }
 const card=o=>{const p=o.price,pl=o.plan,po=o.payout;let a='';
- if(o.status==='submitted'||o.status==='quoted')a=`<div class="row"><input id="c${o.id}" placeholder="Counter Rs/pc (blank = floor-based)" size="26"><button onclick="act('/leader/orders/${o.id}/quote','POST',{counter:$('#c${o.id}').value},load)">${o.status==='quoted'?'Re-quote':'Send quote'}</button></div>`;
+ if(o.status==='submitted'||o.status==='quoted')a=`<div class="row"><input id="c${o.id}" placeholder="Counter Rs/pc (blank = floor-based)" size="26"><input id="r${o.id}" placeholder="Reason required below floor" size="30"><button onclick="act('/leader/orders/${o.id}/quote','POST',{counter:$('#c${o.id}').value,override_reason:$('#r${o.id}').value},load)">${o.status==='quoted'?'Re-quote':'Send quote'}</button></div>`;
  if(o.status==='accepted')a=`<button onclick="act('/leader/orders/${o.id}/plan','POST',{},load)">Build fair plan</button>`;
  if(o.status==='planned')a=`<button onclick="act('/leader/orders/${o.id}/start','POST',{},load)">Approve and start</button> <button onclick="act('/leader/orders/${o.id}/plan','POST',{},load)">Replan</button>`;
  if(o.status==='in_production')a=`${(o.quality||[]).map((q,i)=>`<div class="qrow"><p>${esc(q.name)} sample (${esc(q.stage)}) ${chip(q.status)} ${q.has_photo?`<a href="/api/leader/orders/${o.id}/quality/${i}/photo" target="_blank">photo</a>`:''} ${q.status==='pending'?`<button onclick="act('/leader/orders/${o.id}/quality','POST',{member:${Number(q.member)},decision:'pass'},load)">Pass</button> <button class="red" onclick="rework(${o.id},${Number(q.member)})">Needs rework</button>`:''}</p>${ai(q,o.id,i)}</div>`).join('')}
@@ -66,9 +66,9 @@ const card=o=>{const p=o.price,pl=o.plan,po=o.payout;let a='';
  ${o.unclear.length?`<p class="warn">Check with buyer: ${o.unclear.map(esc).join('; ')}</p>`:''}
  ${(o.decline_details||[]).length?`<section class="card"><h3>Tasks declined</h3>${o.decline_details.map(item=>`<p>${esc(item.name)} · ${esc(item.stage)} · ${esc(item.reason||'No reason recorded')}</p>`).join('')}</section>`:''}
  ${fitCheckMarkup(o)}
- ${p?`<p class="${p.loss_making?'bad':''}">Floor Rs ${esc(p.per_unit.floor)}/pc. At the offer, women earn Rs ${esc(p.effective_hourly_at_offer)}/hr vs target Rs ${esc(p.target_hourly)}/hr (${esc(p.pay_gap_pct)}% less). Quote: Rs ${esc(o.quote)}</p>`:''}
+ ${p?`<p class="${p.below_floor?'bad':''}">Floor Rs ${esc(p.per_unit.floor)}/pc. ${p.below_floor?`Below floor by Rs ${esc(p.per_unit.shortfall)}/pc (Rs ${esc(p.order_total.shortfall)} total). `:''}Estimated average effective hourly earning at the offer: Rs ${esc(p.effective_hourly_at_offer)}/hr vs target Rs ${esc(p.target_hourly)}/hr. Quote: Rs ${esc(o.quote)}</p>`:''}
  ${pl&&o.status==='planned'?`<table>${pl.assignments.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.stage)} x${x.units}</td><td>Rs ${esc(x.expected_pay)}</td><td>${(o.task_accepted||[]).includes(x.member)?'<span class="ok">accepted</span>':'<span class="muted">not yet accepted</span>'}</td><td class="muted">${esc(x.why)}</td></tr>`).join('')}</table>${pl.issues.length?`<p class="warn">Risk: ${pl.issues.map(esc).join('; ')}</p>`:''}${(pl.options||[]).length?`<div class="warn"><b>Not feasible as ordered. Options:</b><ul>${pl.options.map(x=>`<li>${esc(x.label)}</li>`).join('')}</ul><span class="muted">Agree one with the buyer, then re-quote or replan.</span></div>`:''}`:''}${a}${['accepted','planned','in_production'].includes(o.status)?checklist(o):''}</div>`};
-let overviewData=null, teamData=[], rateCardsData=null, catalogueData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
+let overviewData=null, teamData=[], rateCardsData=null, guardrailsData=null, catalogueData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
 const healthRule='Late: due date passed. Blocked: delivery is blocked. At risk: deadline check projects a shortfall. Waiting: leader action is needed. Stale: no report for 24 hours. On track: none of these.';
 function ensureShell(){
  if($('#leader-dashboard'))return;
@@ -88,7 +88,7 @@ function ensureShell(){
    <button role="tab" data-tab="alerts" aria-controls="tab-panel">Alerts <span id="alerts-badge" class="tab-badge" hidden></span></button>
   </nav><section id="tab-panel" role="tabpanel" tabindex="0"></section></section>`;
  if(!tabsReady){SakhiTabs.install($('#leader-dashboard'),view=>{
-  if(view.tab==='pricing'&&!rateCardsData)api('/leader/ratecards').then(d=>{rateCardsData=d;renderTab(SakhiTabs.current());}).catch(e=>toast(e.message,1));
+  if(view.tab==='pricing'&&(!rateCardsData||guardrailsData===null))loadPricingData().then(()=>renderTab(SakhiTabs.current())).catch(e=>toast(e.message,1));
   renderTab(view);
  },'overview');tabsReady=true;}
 }
@@ -179,7 +179,7 @@ function renderTab(view){
  setLeaderBadge('delivery-badge',orders.filter(o=>['settled','ready_for_delivery','dispatched','partially_delivered','blocked'].includes(o.status)).length);
  setLeaderBadge('payouts-badge',orders.filter(o=>o.status==='payout_pending').length);
  setLeaderBadge('buyers-badge',buyersData?buyersData.filter(buyer=>buyer.balance_due>0).length:0);
- setLeaderBadge('pricing-badge',rateCardsData?.history.filter(card=>card.status==='proposed').length||0);
+ setLeaderBadge('pricing-badge',(rateCardsData?.history.filter(card=>card.status==='proposed').length||0)+(guardrailsData?.length||0));
  setLeaderBadge('alerts-badge',alertsData?.length||0);
  if(tab==='overview')renderOverview(overviewData);
  else if(tab==='orders')renderOrders(overviewData);
@@ -267,9 +267,29 @@ function renderPayouts(){
  $('#tab-panel').innerHTML=`<section class="card"><h2>Payouts</h2><p class="muted">Review reported pieces and rework before proposing payment. Settlement requires member approvals and no open disputes.</p>${orders.length?orders.map(o=>card(o)).join(''):'<p class="muted">No payout is waiting for review.</p>'}</section>`;
 }
 function renderPricing(){
- $('#tab-panel').innerHTML=`<section id="pricing-calculator" class="card"></section><section id="rate-card-panel"></section>`;
- if(rateCardsData){renderPriceCalculator();$('#rate-card-panel').innerHTML=renderRateCards(rateCardsData);}
- else api('/leader/ratecards').then(data=>{rateCardsData=data;if(SakhiTabs.current().tab==='pricing'){renderPriceCalculator();$('#rate-card-panel').innerHTML=renderRateCards(data);}}).catch(e=>toast(e.message,1));
+ $('#tab-panel').innerHTML=`<section id="pricing-calculator" class="card"></section><section id="guardrails-panel" class="card"></section><section id="rate-card-panel"></section>`;
+ if(rateCardsData&&guardrailsData!==null){renderPriceCalculator();renderGuardrails();$('#rate-card-panel').innerHTML=renderRateCards(rateCardsData);}
+ else loadPricingData().then(()=>{if(SakhiTabs.current().tab==='pricing')renderPricing();}).catch(e=>toast(e.message,1));
+}
+async function loadPricingData(){
+ const [cards,guardrails]=await Promise.all([api('/leader/ratecards'),api('/leader/pricing/guardrails')]);
+ rateCardsData=cards;guardrailsData=guardrails;
+}
+function renderGuardrails(){
+ const rows=guardrailsData||[];
+ $('#guardrails-panel').innerHTML=`<div class="dashboard-heading"><div><h2>Price guardrails</h2><p class="muted">Below-floor offers and quotes need group review. An override requires a reason; buyers are not automatically rejected.</p></div><button class="secondary" onclick="refreshPricing()">Refresh</button></div>
+ ${rows.length?rows.map(row=>{
+  const analysis=row.quote_below_floor?row.quote_analysis:row.buyer_offer,p=analysis.per_unit;
+  return `<article class="decision-row"><div><b>Order #${row.order_id}</b> · ${esc(row.product)} · ${row.quantity} pieces · ${esc(row.status)}
+  <p>Buyer offer ${money(row.buyer_offer.offered)}/piece${row.quote?` · Leader quote ${money(row.quote)}/piece`:''}</p>
+  <p>Materials ${money(p.material)} · Labor ${money(p.labour)} · Overhead ${money(p.overhead)} · Minimum group margin ${money(p.minimum_margin)} · Floor ${money(p.floor)}/piece</p>
+  <p class="bad">Below-floor ${row.quote_below_floor?'quote':'offer'}: short by ${money(p.shortfall)}/piece (${money(analysis.order_total.shortfall)} total). Estimated average effective hourly earning: ${money(analysis.effective_hourly_at_offer)}/hour; fair-wage target ${money(analysis.target_hourly)}/hour. Estimate uses configured total labor minutes, not stage-specific time.</p>
+  ${row.override_reason?`<p>Override reason: ${esc(row.override_reason)}</p>`:''}</div></article>`;
+ }).join(''):'<p class="muted">No active submitted or quoted orders have a below-floor offer or quote.</p>'}`;
+}
+async function refreshPricing(){
+ try{await loadPricingData();if(SakhiTabs.current().tab==='pricing')renderPricing();}
+ catch(error){toast(error.message,1);}
 }
 function renderPriceCalculator(){
  $('#pricing-calculator').innerHTML=`<h2>Price calculator</h2><p class="muted">Uses the group's active rate card. The calculation does not change an order.</p>
@@ -333,7 +353,7 @@ async function leaderPriceCheck(){
  try{
   const result=await api('/leader/pricing/calculate','POST',{product:$('#price-product').value,qty:$('#price-qty').value,offered:$('#price-offer').value});
   const p=result.price;
-  $('#price-result').innerHTML=`<p>Rate card ${esc(result.product)} v${result.version}</p><p>Price floor: ${money(p.per_unit.floor)} per piece · Suggested counter: ${money(p.suggested_counter)}</p><p>Effective hourly pay at offer: ${money(p.effective_hourly_at_offer)}/hr · Target: ${money(p.target_hourly)}/hr</p><p>${p.loss_making?'Offer is below the cost floor.':'Offer meets the cost floor.'}</p>`;
+  $('#price-result').innerHTML=`<p>Rate card ${esc(result.product)} v${result.version}</p><p>Per piece: materials ${money(p.per_unit.material)}, labor ${money(p.per_unit.labour)}, overhead ${money(p.per_unit.overhead)}, minimum margin ${money(p.per_unit.minimum_margin)}.</p><p>Price floor: ${money(p.per_unit.floor)} per piece · Suggested counter: ${money(p.suggested_counter)}</p><p>Shortfall: ${money(p.per_unit.shortfall)} per piece (${money(p.order_total.shortfall)} total).</p><p>Estimated average effective hourly earning: ${money(p.effective_hourly_at_offer)}/hour · Fair-wage target: ${money(p.target_hourly)}/hour. Estimate uses configured total labor minutes, not stage-specific time.</p><p>${p.below_floor?'Offer is below the minimum floor.':'Offer meets the minimum floor.'}</p>`;
  }catch(error){toast(error.message,1);}
 }
 function filterOrders(){
@@ -420,7 +440,7 @@ async function load(){
  try{
   const [data,team]=await Promise.all([api('/leader/overview'),api('/leader/team')]);
   overviewData=data;teamData=team;
-  if(SakhiTabs.current().tab==='pricing')rateCardsData=await api('/leader/ratecards');
+  if(SakhiTabs.current().tab==='pricing')await loadPricingData();
   ensureShell();renderTab(SakhiTabs.current());
   if(!liveClient&&window.SakhiLive){
    liveClient=SakhiLive.start({scope:['orders','team','activity'],since:data.last_seq,onEvent:batch=>{

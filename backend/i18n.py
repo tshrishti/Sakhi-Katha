@@ -1,6 +1,34 @@
-"""Tiny user-facing message catalogue (English / Hindi / Hinglish).
-Money maths and ledger text stay language-neutral."""
-LANGS = {"1": "en", "2": "hi", "3": "hing", "en": "en", "english": "en", "hi": "hi", "hindi": "hi", "hing": "hing", "hinglish": "hing"}
+"""User-facing message catalogue. Money maths and ledger text stay language-neutral."""
+import json
+import pathlib
+
+LANGUAGE_CONFIG = json.loads((pathlib.Path(__file__).parent / "language_config.json").read_text(encoding="utf-8"))
+LANGUAGE_ALIASES = dict(LANGUAGE_CONFIG["aliases"])
+LANGUAGE_CODES = [item["code"] for item in LANGUAGE_CONFIG["languages"]]
+LANGS = {"1": "en", "2": "hi", "3": "hing", "4": "bn", "5": "ta"}
+LANGS.update({item["code"]: item["code"] for item in LANGUAGE_CONFIG["languages"]})
+LANGS.update(LANGUAGE_ALIASES)
+LANGS.update({"hing": "hing", "hinglish": "hi"})
+LANGS.update({"hi": "hi", "hindi": "hi", "en": "en", "english": "en"})
+STAGE_NAMES = LANGUAGE_CONFIG.get("stage_names", {})
+
+
+def language_name(code):
+    if code == "hing":
+        return "Hinglish"
+    normalized = "hi" if code == "hing" else code
+    item = next((language for language in LANGUAGE_CONFIG["languages"] if language["code"] == normalized), None)
+    return item["name"] if item else "English"
+
+
+def language_for_text(text):
+    return LANGS.get(" ".join(str(text or "").strip().lower().split()))
+
+
+def language_provider_code(code):
+    normalized = "hi" if code == "hing" else code
+    item = next((language for language in LANGUAGE_CONFIG["languages"] if language["code"] == normalized), None)
+    return item["bhashini_code"] if item else None
 STAGE_HI = {"cutting": "कटाई", "stitching": "सिलाई", "finishing": "फिनिशिंग", "packing": "पैकिंग"}
 M = {
  "menu": {"en": "Welcome to Sakhi Khata.\nChoose your language:\n1 English\n2 हिन्दी\n3 Hinglish",
@@ -237,6 +265,11 @@ M = {
                           "hi": "ऑर्डर #{order}: {count} सैंपल जाँचें",
                           "hing": "Order #{order}: {count} samples jaanchein"},
 }
+PAY_TEMPLATES = LANGUAGE_CONFIG.get("pay_templates", {})
+M.update({
+    key: {**translations, "hing": translations.get("hi", translations["en"])}
+    for key, translations in PAY_TEMPLATES.items()
+})
 STATUS = {
     "submitted": ("Waiting for quote", "कीमत का इंतज़ार", "Quote ka intezaar"),
     "quoted": ("Quote ready", "कीमत तैयार", "Quote taiyar"),
@@ -256,8 +289,19 @@ STATUS = {
     "rework": ("Needs rework", "दोबारा काम चाहिए", "Dobara kaam chahiye"),
 }
 def t(key, lang, **kw):
-    d = M[key]; return d.get(lang or "en", d["en"]).format(**kw)
-def stage(s, lang): return STAGE_HI.get(s, s) if lang == "hi" else s
+    config_messages = LANGUAGE_CONFIG.get("messages", {})
+    if key in config_messages:
+        language = "hi" if lang == "hing" and "hi" in config_messages[key] else lang
+        template = config_messages[key].get(language or "en") or config_messages[key]["en"]
+    else:
+        d = M[key]
+        if lang == "hing" and key in LANGUAGE_CONFIG.get("pay_templates", {}):
+            lang = "hi"
+        template = d.get(lang or "en", d["en"])
+    return template.format(**kw)
+def stage(s, lang):
+    normalized = "hi" if lang == "hing" else lang
+    return STAGE_NAMES.get(normalized, {}).get(s, STAGE_HI.get(s, s))
 def action_text(item, lang):
     args = dict(item.get("args", {}))
     if "stage_code" in args:
