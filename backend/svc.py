@@ -2320,8 +2320,106 @@ def officer_member_concerns(user):
                          .join(db.Group, db.Group.id == db.MemberConcern.group_id)
                          .order_by(db.MemberConcern.created.desc()).limit(100)).all()
         return [{"id": concern.id, "member": member.name, "group": group.name,
-                 "message": concern.message, "created": concern.created}
+                 "message": concern.message, "created": concern.created,
+                 "status": getattr(concern, "status", "open") or "open",
+                 "resolution_note": getattr(concern, "resolution_note", None),
+                 "resolved_at": getattr(concern, "resolved_at", None)}
                 for concern, member, group in rows]
+
+def officer_resolve_concern(user, concern_id, status="resolved", note=""):
+    if user["role"] != "officer":
+        raise Err(403, "Only mission officers can resolve member concerns")
+    if status not in ("resolved", "open"):
+        raise Err(422, "Concern status must be open or resolved")
+    with db.S() as s:
+        concern = s.get(db.MemberConcern, int(concern_id))
+        if not concern:
+            raise Err(404, "Concern not found")
+        concern.status = status
+        concern.resolution_note = str(note or "").strip()[:500] or None
+        concern.resolved_at = time.time() if status == "resolved" else None
+        LED.append("officer.concern_resolved" if status == "resolved" else "officer.concern_reopened",
+                   {"concern_id": concern.id, "status": status},
+                   f"officer:{user['id']}", s=s)
+        s.commit()
+        return {"ok": True, "id": concern.id, "status": concern.status}
+
+def officer_dashboard(user):
+    if user["role"] != "officer":
+        raise Err(403, "Only mission officers can view this dashboard")
+    summary = officer_summary()
+    visible = [row for row in summary if isinstance(row.get("orders"), int)]
+    concerns = officer_member_concerns(user)
+    with db.S() as s:
+        total_members = s.scalar(select(func.count(db.User.id)).where(
+            db.User.role == "seller", db.User.active == True
+        )) or 0
+        active_members = s.scalar(select(func.count(db.User.id)).where(
+            db.User.role == "seller", db.User.active == True,
+            db.User.last_active_at.is_not(None)
+        )) or 0
+        payment_rows = list(s.scalars(select(db.BuyerPayment)).all())
+        demo_payment_total = round(sum(float(p.amount or 0) for p in payment_rows), 2)
+        recent = list(s.scalars(select(db.LedgerEvent).order_by(
+            db.LedgerEvent.i.desc()
+        ).limit(16)).all())
+
+    def sum_field(field):
+        return sum(int(row.get(field) or 0) for row in visible)
+
+    open_concerns = sum(1 for c in concerns if c["status"] == "open")
+    rework_samples = sum(int(row.get("quality_decision_sample_size") or 0) for row in visible)
+    rework_weight = sum(
+        float(row.get("quality_rework_rate") or 0) * int(row.get("quality_decision_sample_size") or 0)
+        for row in visible
+    )
+    rework_rate = round(rework_weight / rework_samples, 1) if rework_samples else None
+    alerts = []
+    for row in visible:
+        if int(row.get("blocked") or 0):
+            alerts.append({"level": "danger", "title": "Delivery blockage",
+                           "detail": f"{row['blocked']} blocked order(s)", "group": row["group"]})
+        if int(row.get("open_disputes") or 0):
+            alerts.append({"level": "warning", "title": "Open payout dispute",
+                           "detail": f"{row['open_disputes']} open dispute(s)", "group": row["group"]})
+        if int(row.get("underpriced_offers") or 0):
+            alerts.append({"level": "info", "title": "Underpriced offer",
+                           "detail": f"{row['underpriced_offers']} offer(s) need review", "group": row["group"]})
+
+    status_counts = {
+        "orders": sum_field("orders"),
+        "settled": sum_field("settled"),
+        "in_progress": sum_field("in_progress"),
+        "in_delivery": sum_field("in_delivery"),
+        "closed": sum_field("closed"),
+        "blocked": sum_field("blocked"),
+        "cancelled": sum_field("cancelled"),
+    }
+    return {
+        "generated_at": time.time(),
+        "kpis": {
+            "groups": len(visible),
+            "members": int(total_members),
+            "active_members": int(active_members),
+            "orders": status_counts["orders"],
+            "closed_orders": status_counts["closed"],
+            "in_progress": status_counts["in_progress"],
+            "blocked_orders": status_counts["blocked"],
+            "open_disputes": sum_field("open_disputes"),
+            "open_concerns": open_concerns,
+            "quality_rework_rate": rework_rate,
+            "demo_payments": demo_payment_total,
+        },
+        "status_counts": status_counts,
+        "groups": visible,
+        "suppressed_groups": sum(1 for row in summary if not isinstance(row.get("orders"), int)),
+        "alerts": alerts[:12],
+        "concerns": concerns,
+        "recent_activity": [
+            {"id": event.i, "type": event.type, "order_id": event.order_id, "created": event.ts}
+            for event in reversed(recent)
+        ],
+    }
 def open_registration(): return os.getenv("OPEN_REGISTRATION", "0") == "1"
 def register_self(phone, name, role, skill=None, lang="en"):
     """A new number registers itself over WhatsApp (language -> name -> role -> skill). Only when OPEN_REGISTRATION=1; otherwise the leader adds members."""

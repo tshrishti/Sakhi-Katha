@@ -1,11 +1,242 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Mission view - Sakhi Khata</title><link rel="stylesheet" href="style.css?v=phase3b"></head><body><main id="m"></main><div id="toast"></div>
-<script src="common.js?v=phase3"></script><script>
-async function load(){const [r,concerns]=await Promise.all([api('/officer/summary'),api('/officer/concerns')]);
- $('#m').innerHTML=`<div class="card"><h2>SHG performance (aggregate only)</h2><table><tr><th>Group</th><th>Block</th><th>District</th><th>Orders</th><th>Settled</th><th>In progress</th><th>In delivery</th><th>Closed</th><th>Blocked</th><th>Cancelled</th><th>Underpriced offers</th><th>Open disputes</th><th>Flagged delays</th><th>Rework rate</th><th>Top rework category</th><th>Rework avoided estimate</th></tr>
- ${r.map(x=>`<tr><td>${esc(x.group)}</td><td>${esc(x.block)}</td><td>${esc(x.district)}</td><td>${esc(x.orders)}</td><td>${esc(x.settled??'-')}</td><td>${esc(x.in_progress??'-')}</td><td>${esc(x.in_delivery??'-')}</td><td>${esc(x.closed??'-')}</td><td class="${x.blocked?'warn':''}">${esc(x.blocked??'-')}</td><td>${esc(x.cancelled??'-')}</td><td class="${x.underpriced_offers?'warn':''}">${esc(x.underpriced_offers??'-')}</td><td class="${x.open_disputes?'bad':''}">${esc(x.open_disputes??'-')}</td><td class="${x.escalated_open?'bad':''}">${esc(x.escalated_open??'-')}</td><td>${x.quality_rework_rate==null?'not enough data':esc(x.quality_rework_rate+'% (n='+x.quality_decision_sample_size+')')}</td><td>${(x.top_rework_categories||[]).map(y=>esc(y.reason)+' ('+y.count+')').join(', ')||'-'}</td><td>${esc(x.rework_avoided_estimate_rupees==null?'-':'₹'+x.rework_avoided_estimate_rupees)}</td></tr>`).join('')}</table>
- <p class="muted">No member names, phone numbers or individual earnings are shown here. Groups with fewer than 3 orders show "&lt;3" to prevent identification.</p>
- <div class="row"><a class="btn" href="/api/officer/export.csv">Download CSV</a><button onclick="api('/ledger/verify').then(v=>toast(v.valid?'Audit ledger intact ('+v.events+' events)':'TAMPERING at event '+v.broken_at,!v.valid))">Verify audit ledger</button></div></div>
- <section class="card"><h2>Private member concerns</h2><p class="muted">Only mission officers can read these messages; they are not shown to group leaders.</p>
- ${concerns.length?concerns.map(item=>`<article class="decision-row"><span><b>${esc(item.member)} · ${esc(item.group)}</b><br>${esc(item.message)}<br><span class="muted">${new Date(item.created*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})}</span></span></article>`).join(''):'<p class="muted">No member concerns have been raised.</p>'}</section>`}
-boot('officer','Mission / federation view').then(load);
-</script></body></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mission Officer - Sakhi Khata</title>
+  <link rel="stylesheet" href="style.css?v=officer-command-2">
+  <style>
+    .officer-shell { max-width:1600px; margin:0 auto; }
+    .officer-tabs { display:flex; gap:8px; overflow-x:auto; padding:10px; margin:12px 0 18px; border:1px solid var(--border); border-radius:16px; background:var(--card); }
+    .officer-tabs button { flex:0 0 auto; min-height:44px; background:transparent; color:var(--text); border:0; }
+    .officer-tabs button.active { background:var(--accent); color:var(--button-text); }
+    .officer-kpis { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:12px; margin-bottom:16px; }
+    .officer-kpis .kpi { min-height:118px; }
+    .officer-grid { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(300px,.55fr); gap:16px; }
+    .officer-grid-three { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
+    .status-bars { display:grid; gap:12px; }
+    .status-row { display:grid; grid-template-columns:110px minmax(60px,1fr) 55px; align-items:center; gap:10px; }
+    .status-track { height:10px; overflow:hidden; border-radius:999px; background:var(--neutral-bg); }
+    .status-track span { display:block;height:100%;border-radius:999px;background:var(--accent); }
+    .alert-list,.concern-list,.activity-list { display:grid; gap:10px; }
+    .alert-row,.concern-row,.activity-row { display:flex; justify-content:space-between; gap:12px; padding:12px; border:1px solid var(--border); border-radius:12px; background:var(--input-bg); }
+    .alert-row.danger { border-left:4px solid var(--error-text); }
+    .alert-row.warning { border-left:4px solid var(--warn-text); }
+    .alert-row.info { border-left:4px solid var(--accent); }
+    .officer-table-wrap { overflow:auto; border:1px solid var(--border); border-radius:14px; background:var(--card); }
+    .officer-table { min-width:1180px; margin:0; }
+    .officer-table tr { cursor:pointer; }
+    .officer-table tr:hover td { background:var(--neutral-bg); }
+    .filter-row { display:grid; grid-template-columns:minmax(220px,1fr) 180px auto; gap:10px; align-items:end; margin-bottom:12px; }
+    .concern-row.resolved { opacity:.72; }
+    .concern-actions { display:flex; gap:8px; align-items:flex-start; }
+    .quality-bar { display:grid; grid-template-columns:130px minmax(100px,1fr) 60px; align-items:center; gap:10px; }
+    .payment-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+    .audit-panel { display:grid; grid-template-columns:minmax(0,1fr) minmax(300px,.5fr); gap:16px; }
+    @media(max-width:1100px){.officer-kpis{grid-template-columns:repeat(3,minmax(0,1fr));}.officer-grid{grid-template-columns:1fr}.officer-grid-three{grid-template-columns:1fr 1fr}.audit-panel{grid-template-columns:1fr}}
+    @media(max-width:700px){
+      .officer-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.officer-kpis .kpi{min-height:98px;padding:12px}
+      .officer-grid-three{grid-template-columns:1fr}.payment-summary{grid-template-columns:1fr}.filter-row{grid-template-columns:1fr}.status-row{grid-template-columns:92px minmax(60px,1fr) 45px}
+      .officer-tabs{position:fixed;z-index:20;left:10px;right:10px;bottom:10px;margin:0;box-shadow:0 8px 30px #0003}
+      main{padding-bottom:100px}.alert-row,.concern-row{flex-direction:column}.concern-actions{width:100%}.concern-actions button{flex:1}
+    }
+  </style>
+</head>
+<body>
+  <main id="m"></main>
+  <div id="toast" role="status"></div>
+  <script src="common.js?v=officer-command-1"></script>
+  <script>
+    let officerData=null;
+    let officerConcerns=[];
+    let officerTab='overview';
+
+    async function loadOfficer(){
+      try{
+        const [dashboard,concerns]=await Promise.all([
+          api('/officer/dashboard'),
+          api('/officer/concerns')
+        ]);
+        officerData=dashboard;
+        officerConcerns=concerns;
+        renderOfficerShell();
+        renderOfficerTab();
+      }catch(error){toast(error.message,1);}
+    }
+
+    function renderOfficerShell(){
+      if(document.getElementById('officer-shell'))return;
+      document.getElementById('m').innerHTML=`<section id="officer-shell" class="officer-shell">
+        <div class="dashboard-heading"><div><p class="muted">Mission / federation command centre</p><h1>Officer overview</h1></div><span id="officer-updated" class="live-status">Live</span></div>
+        <nav class="officer-tabs" role="tablist" aria-label="Mission officer sections">
+          <button class="active" data-officer-tab="overview" role="tab">Overview</button>
+          <button data-officer-tab="groups" role="tab">SHG performance</button>
+          <button data-officer-tab="concerns" role="tab">Member concerns</button>
+          <button data-officer-tab="quality" role="tab">Quality</button>
+          <button data-officer-tab="payments" role="tab">Payments</button>
+          <button data-officer-tab="audit" role="tab">Audit & export</button>
+        </nav>
+        <section id="officer-panel" role="tabpanel" tabindex="0"></section>
+      </section>`;
+      document.querySelectorAll('[data-officer-tab]').forEach(button=>{
+        button.onclick=()=>{
+          officerTab=button.dataset.officerTab;
+          document.querySelectorAll('[data-officer-tab]').forEach(tab=>tab.classList.toggle('active',tab===button));
+          renderOfficerTab();
+        };
+      });
+    }
+
+    function money(value){return '₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:2});}
+    function number(value){return Number(value||0).toLocaleString('en-IN');}
+    function dateTime(value){return value?new Date(value*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';}
+    function statusChip(status){return `<span class="chip ${esc(status)}">${esc(status.replaceAll('_',' '))}</span>`;}
+
+    function renderOfficerTab(){
+      if(!officerData)return;
+      if(officerTab==='overview')renderOfficerOverview();
+      else if(officerTab==='groups')renderOfficerGroups();
+      else if(officerTab==='concerns')renderOfficerConcerns();
+      else if(officerTab==='quality')renderOfficerQuality();
+      else if(officerTab==='payments')renderOfficerPayments();
+      else renderOfficerAudit();
+    }
+
+    function renderOfficerOverview(){
+      const k=officerData.kpis;
+      const status=officerData.status_counts;
+      const total=status.orders||1;
+      const bars=[
+        ['Settled',status.settled],['In progress',status.in_progress],['In delivery',status.in_delivery],
+        ['Closed',status.closed],['Blocked',status.blocked],['Cancelled',status.cancelled]
+      ];
+      document.getElementById('officer-panel').innerHTML=`
+        <div class="officer-kpis">
+          <article class="kpi"><strong>${number(k.groups)}</strong><span>Visible SHGs</span></article>
+          <article class="kpi"><strong>${number(k.orders)}</strong><span>Total orders</span></article>
+          <article class="kpi"><strong>${number(k.closed_orders)}</strong><span>Closed orders</span></article>
+          <article class="kpi"><strong>${number(k.members)}</strong><span>Active members</span></article>
+          <article class="kpi"><strong>${number(k.open_concerns)}</strong><span>Open concerns</span></article>
+        </div>
+        <div class="officer-grid">
+          <section class="card"><div class="dashboard-heading"><div><h2>Portfolio status</h2><p class="muted">Aggregate order pipeline across visible groups</p></div></div>
+            <div class="status-bars">${bars.map(([label,value])=>`<div class="status-row"><b>${esc(label)}</b><div class="status-track"><span style="width:${Math.max(0,Math.min(100,Number(value||0)*100/total))}%"></span></div><strong>${number(value)}</strong></div>`).join('')}</div>
+          </section>
+          <section class="card"><h2>Priority alerts</h2><div class="alert-list">${officerData.alerts.length?officerData.alerts.map(alert=>`<article class="alert-row ${esc(alert.level)}"><div><b>${esc(alert.title)}</b><p>${esc(alert.detail)} · ${esc(alert.group)}</p></div></article>`).join(''):'<p class="muted">No priority alerts.</p>'}</div></section>
+        </div>
+        <div class="officer-grid-three" style="margin-top:16px">
+          <section class="card"><h3>In progress</h3><strong style="font-size:30px">${number(k.in_progress)}</strong><p class="muted">Orders waiting for work or approval</p></section>
+          <section class="card"><h3>Blocked</h3><strong style="font-size:30px">${number(k.blocked_orders)}</strong><p class="muted">Orders requiring intervention</p></section>
+          <section class="card"><h3>Open disputes</h3><strong style="font-size:30px">${number(k.open_disputes)}</strong><p class="muted">Payout or quality disputes</p></section>
+        </div>
+        <section class="card" style="margin-top:16px"><div class="dashboard-heading"><div><h2>Recent ledger activity</h2><p class="muted">Anonymous operational timeline</p></div><button class="secondary" onclick="loadOfficer()">Refresh</button></div>
+          <div class="activity-list">${officerData.recent_activity.length?officerData.recent_activity.map(event=>`<article class="activity-row"><span><b>${esc(event.type.replaceAll('.',' ').replaceAll('_',' '))}</b>${event.order_id?` · Order #${event.order_id}`:''}</span><span class="muted">${dateTime(event.created)}</span></article>`).join(''):'<p class="muted">No ledger activity yet.</p>'}</div>
+        </section>`;
+    }
+
+    function renderOfficerGroups(){
+      document.getElementById('officer-panel').innerHTML=`
+        <section class="card">
+          <div class="dashboard-heading"><div><h2>SHG performance</h2><p class="muted">${officerData.suppressed_groups} group(s) suppressed for small-cell privacy</p></div></div>
+          <div class="filter-row"><label class="field">Search<input id="officer-group-search" oninput="filterOfficerGroups()" placeholder="Search group, block or district"></label><label class="field">Flag<select id="officer-group-filter" onchange="filterOfficerGroups()"><option value="">All groups</option><option value="blocked">Blocked</option><option value="dispute">Open disputes</option><option value="underpriced">Underpriced offers</option></select></label><a class="btn secondary" href="/api/officer/export.csv" target="_blank" rel="noopener">Download CSV</a></div>
+          <div class="officer-table-wrap"><table class="officer-table"><thead><tr><th>Group</th><th>Location</th><th>Orders</th><th>Settled</th><th>In progress</th><th>In delivery</th><th>Closed</th><th>Blocked</th><th>Disputes</th><th>Rework rate</th><th>Rework avoided</th></tr></thead>
+          <tbody id="officer-group-rows">${officerData.groups.map(row=>`<tr data-group="${esc(row.group.toLowerCase())}" data-blocked="${row.blocked||0}" data-dispute="${row.open_disputes||0}" data-underpriced="${row.underpriced_offers||0}"><td><b>${esc(row.group)}</b></td><td>${esc(row.block||'—')} · ${esc(row.district||'—')}</td><td>${row.orders}</td><td>${row.settled}</td><td>${row.in_progress}</td><td>${row.in_delivery}</td><td>${row.closed}</td><td>${row.blocked?`<span class="bad">${row.blocked}</span>`:'0'}</td><td>${row.open_disputes?`<span class="bad">${row.open_disputes}</span>`:'0'}</td><td>${row.quality_rework_rate==null?'No data':row.quality_rework_rate+'% <span class="muted">(n='+row.quality_decision_sample_size+')</span>'}</td><td>${row.rework_avoided_estimate_rupees==null?'—':'₹'+number(row.rework_avoided_estimate_rupees)}</td></tr>`).join('')}</tbody></table></div>
+          <p class="muted" style="margin-top:12px">Personal member names, phone numbers and individual earnings are not shown. Groups below the privacy threshold are suppressed.</p>
+        </section>`;
+    }
+
+    function filterOfficerGroups(){
+      const term=(document.getElementById('officer-group-search')?.value||'').trim().toLowerCase();
+      const filter=document.getElementById('officer-group-filter')?.value||'';
+      document.querySelectorAll('#officer-group-rows tr').forEach(row=>{
+        const text=row.textContent.toLowerCase();
+        const matchesText=!term||text.includes(term);
+        const matchesFilter=!filter||(filter==='blocked'&&Number(row.dataset.blocked)>0)||(filter==='dispute'&&Number(row.dataset.dispute)>0)||(filter==='underpriced'&&Number(row.dataset.underpriced)>0);
+        row.hidden=!matchesText||!matchesFilter;
+      });
+    }
+
+    function renderOfficerConcerns(){
+      const open=officerConcerns.filter(c=>c.status!=='resolved');
+      const resolved=officerConcerns.filter(c=>c.status==='resolved');
+      document.getElementById('officer-panel').innerHTML=`
+        <section class="card"><div class="dashboard-heading"><div><h2>Private member concerns</h2><p class="muted">${open.length} open · ${resolved.length} resolved</p></div><button class="secondary" onclick="loadOfficer()">Refresh</button></div>
+          <div class="concern-list">${officerConcerns.length?officerConcerns.map(concern=>{
+            const isResolved=concern.status==='resolved';
+            return `<article class="concern-row ${isResolved?'resolved':''}">
+              <div><p><b>${esc(concern.member)}</b> · ${esc(concern.group)}</p><p>${esc(concern.message)}</p><p class="muted">${dateTime(concern.created)}${isResolved?' · Resolved '+dateTime(concern.resolved_at):''}${concern.resolution_note?' · '+esc(concern.resolution_note):''}</p></div>
+              <div class="concern-actions">${isResolved?`<button class="secondary" onclick="resolveOfficerConcern(${concern.id},'open','')">Reopen</button>`:`<button onclick="resolveOfficerConcernPrompt(${concern.id})">Resolve</button>`}</div>
+            </article>`;
+          }).join(''):'<p class="muted">No member concerns have been raised.</p>'}</div>
+        </section>`;
+    }
+
+    function resolveOfficerConcernPrompt(id){
+      const note=prompt('Resolution note (optional)')||'';
+      resolveOfficerConcern(id,'resolved',note);
+    }
+
+    async function resolveOfficerConcern(id,status,note){
+      try{
+        await api(`/officer/concerns/${id}/resolve`,'POST',{status,note});
+        toast(status==='resolved'?'Concern resolved':'Concern reopened');
+        await loadOfficer();
+      }catch(error){toast(error.message,1);}
+    }
+
+    function renderOfficerQuality(){
+      const k=officerData.kpis;
+      const groups=officerData.groups;
+      document.getElementById('officer-panel').innerHTML=`
+        <section class="card"><h2>Quality performance</h2><p class="muted">Rework is not member failure; it is a process signal for coaching and prevention.</p>
+          <div class="officer-grid-three" style="margin-bottom:16px">
+            <article class="kpi"><strong>${k.quality_rework_rate==null?'—':k.quality_rework_rate+'%'}</strong><span>Weighted rework rate</span></article>
+            <article class="kpi"><strong>${number(k.open_disputes)}</strong><span>Open disputes</span></article>
+            <article class="kpi"><strong>${number(k.blocked_orders)}</strong><span>Blocked orders</span></article>
+          </div>
+          <div class="status-bars">${groups.map(row=>`<div class="quality-bar"><b>${esc(row.group)}</b><div class="status-track"><span style="width:${Math.max(0,Math.min(100,Number(row.quality_rework_rate||0)))}%;background:${Number(row.quality_rework_rate||0)>=20?'var(--error-text)':'var(--accent)'}"></span></div><strong>${row.quality_rework_rate==null?'—':row.quality_rework_rate+'%'}</strong></div>`).join('')}</div>
+        </section>`;
+    }
+
+    function renderOfficerPayments(){
+      const k=officerData.kpis;
+      const payoutWaiting=k.in_progress;
+      document.getElementById('officer-panel').innerHTML=`
+        <section class="card"><h2>Payments & financial signals</h2><p class="muted">Aggregate demo payment and dispute signals only. Individual member earnings are private.</p>
+          <div class="payment-summary">
+            <article class="kpi"><strong>${money(k.demo_payments)}</strong><span>Recorded demo payments</span></article>
+            <article class="kpi"><strong>${number(k.open_disputes)}</strong><span>Open payout/quality disputes</span></article>
+            <article class="kpi"><strong>${number(payoutWaiting)}</strong><span>Orders in production or approval</span></article>
+          </div>
+        </section>
+        <section class="card" style="margin-top:16px"><h3>Financial governance flags</h3>
+          ${officerData.groups.some(row=>row.underpriced_offers)?officerData.groups.map(row=>row.underpriced_offers?`<p class="warn"><b>${esc(row.group)}</b>: ${row.underpriced_offers} underpriced offer(s)</p>`:'').join(''):'<p class="muted">No underpriced offers are currently recorded.</p>'}
+        </section>`;
+    }
+
+    function renderOfficerAudit(){
+      const k=officerData.kpis;
+      document.getElementById('officer-panel').innerHTML=`
+        <div class="audit-panel">
+          <section class="card"><h2>Audit & compliance</h2><p>Hash-chained ledger verification detects changed events, sequence breaks and hash mismatches.</p>
+            <div class="row"><button onclick="verifyOfficerLedger()">Verify ledger integrity</button><a class="btn secondary" href="/api/officer/export.csv" target="_blank" rel="noopener">Download aggregate CSV</a></div>
+            <div id="ledger-verification" aria-live="polite"></div>
+          </section>
+          <section class="card"><h3>Privacy controls</h3><ul><li>No member names in aggregate tables</li><li>No phone numbers or individual earnings</li><li>Small groups are suppressed</li><li>Concern messages remain officer-only</li></ul></section>
+        </div>
+        <section class="card" style="margin-top:16px"><h3>Generated report snapshot</h3><p>${number(k.orders)} orders across ${number(k.groups)} visible SHGs · ${number(k.closed_orders)} closed · ${number(k.open_disputes)} open disputes.</p></section>`;
+    }
+
+    async function verifyOfficerLedger(){
+      try{
+        const result=await api('/ledger/verify');
+        document.getElementById('ledger-verification').innerHTML=result.valid
+          ?`<p class="ok"><b>Ledger intact.</b> ${number(result.events)} events verified.</p>`
+          :`<p class="bad"><b>Integrity issue detected.</b> Broken at event ${number(result.broken_at)}.</p>`;
+      }catch(error){toast(error.message,1);}
+    }
+
+    boot('officer','Mission / federation view').then(loadOfficer);
+  </script>
+</body>
+</html>

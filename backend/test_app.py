@@ -206,6 +206,24 @@ def test_dispute_blocks_settlement_until_resolved(world):
     assert l.get("/api/leader/orders").json()[0]["status"] == "payout_pending"
     assert l.post(f"/api/leader/orders/{oid}/disputes/0/resolve", json={"note": "recounted"}).json()["status"] == "settled"
 
+def test_officer_command_dashboard_and_concern_resolution(world):
+    officer = world.login(OFFICER)
+    seller = world.login(SELLER)
+    raised = seller.post("/api/seller/concern", json={"message": "Need confidential scheduling support"})
+    assert raised.status_code == 200
+    dashboard = officer.get("/api/officer/dashboard")
+    assert dashboard.status_code == 200
+    data = dashboard.json()
+    assert "kpis" in data and "groups" in data and "recent_activity" in data
+    assert "open_concerns" in data["kpis"]
+    concerns = officer.get("/api/officer/concerns").json()
+    assert concerns and any(c["status"] == "open" for c in concerns)
+    concern_id = next(c["id"] for c in concerns if c["status"] == "open")
+    resolved = officer.post(f"/api/officer/concerns/{concern_id}/resolve",
+                            json={"status": "resolved", "note": "Support team contacted"})
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "resolved"
+
 def test_officer_sees_aggregates_only(world):
     b, o = world.login(BUYER), world.login(OFFICER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]; b.post("/api/buyer/orders", json={"group_id": gid, "text": ORDER})

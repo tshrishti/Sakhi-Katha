@@ -431,6 +431,11 @@ def _img(data_url):
 # ---- officer / mission / federation: aggregates only ----
 @app.get("/api/officer/summary")
 def o_summary(u=Depends(auth.require("officer"))): return svc.officer_summary()
+@app.get("/api/officer/dashboard")
+def o_dashboard(u=Depends(auth.require("officer"))): return svc.officer_dashboard(u)
+@app.post("/api/officer/concerns/{concern_id}/resolve")
+def o_resolve_concern(concern_id: int, b: dict, u=Depends(auth.require("officer"))):
+    return svc.officer_resolve_concern(u, concern_id, str(b.get("status", "resolved")), str(b.get("note", "")))
 @app.get("/api/officer/quality")
 def o_quality(u=Depends(auth.require("officer"))): return svc.officer_summary()
 @app.get("/api/officer/concerns")
