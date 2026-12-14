@@ -15,7 +15,7 @@ def _ensure_demo_data(s, g):
         return
 
     buyers = [
-        ("+917827815488", "Ananya Retail", "hi"),
+        ("+917827815488", "Sanjana", "hi"),
         ("+919876500101", "Meera Boutique", "en"),
         ("+919876500102", "Aaradhya Store", "hing"),
     ]
