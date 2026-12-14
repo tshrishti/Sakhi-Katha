@@ -166,7 +166,14 @@ def _view(s, o, user):
             "checklist": _checklist(o)}
 def _checklist(o):
     """The buyer-specification checklist. Orders made before this feature get one built from their details."""
-    return o.data.get("checklist") or screening.build_checklist(o.data["order"])
+    items = o.data.get("checklist")
+    if not items:
+        return screening.build_checklist(o.data["order"])
+    return [
+        {"id": item.get("id") or f"c{index}",
+         "text": item.get("text") or item.get("label") or ""}
+        for index, item in enumerate(items, 1)
+    ]
 def _lines(o): return (o.data.get("payout") or {}).get("lines", [])
 def _key(x): return f"{x['member']}:{x['stage']}"
 def _lang(s, uid):

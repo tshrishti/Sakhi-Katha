@@ -189,3 +189,34 @@ def test_member_home_and_leader_team_share_dashboard_and_whatsapp_updates(world)
         assert len(projected) == 2
         assert all(event and event["refresh"] == ["tasks", "earnings", "notices"] for event in projected)
         assert all("payload" not in event and "actor" not in event for event in projected)
+
+
+def test_member_home_handles_legacy_demo_checklist_labels(world):
+    from fastapi.testclient import TestClient
+
+    buyer, leader, member = (
+        world.login("+919000000002"),
+        world.login("+919000000001"),
+        world.login("+919000000100"),
+    )
+    group_id = buyer.get("/api/buyer/groups").json()[0]["id"]
+    order_id = buyer.post("/api/buyer/orders", json={
+        "group_id": group_id, "text": fixtures.DATA["order_text"]
+    }).json()["id"]
+    leader.post(f"/api/leader/orders/{order_id}/quote", json={})
+    buyer.post(f"/api/buyer/orders/{order_id}/accept")
+    leader.post(f"/api/leader/orders/{order_id}/plan")
+    leader.post(f"/api/leader/orders/{order_id}/start")
+
+    with db.S() as session:
+        order = session.get(db.Order, order_id)
+        order.data = {**order.data, "checklist": [{"id": "finish", "label": "Clean finishing"}]}
+        session.commit()
+
+    client = TestClient(world.app, raise_server_exceptions=False)
+    client.cookies.update(member.cookies)
+    home = client.get("/api/seller/home")
+
+    assert home.status_code == 200
+    task = next(item for item in home.json()["tasks"] if item["order_id"] == order_id)
+    assert task["checklist"] == ["Clean finishing"]

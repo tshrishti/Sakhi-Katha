@@ -126,8 +126,8 @@ def _ensure_demo_data(s, g):
                 },
                 "approvals": {"leader": True, "members": [member.id, kavita.id, pooja.id]},
                 "delivery": delivery,
-                "checklist": [{"id": "finish", "label": "Clean finishing"},
-                              {"id": "colour", "label": "Match requested colour"}],
+                "checklist": [{"id": "finish", "text": "Clean finishing"},
+                              {"id": "colour", "text": "Match requested colour"}],
             },
         )
         s.add(order); s.flush()
@@ -193,7 +193,7 @@ def _ensure_demo_data(s, g):
                       "offered_price": 78, "deadline_days": 7, "colour": "Blue",
                       "specifications": "Drawstring bag, cotton fabric"},
             "unclear": [], "declined": [], "disputes": [],
-            "checklist": [{"id": "colour", "label": "Blue cotton fabric"}],
+            "checklist": [{"id": "colour", "text": "Blue cotton fabric"}],
         },
     )
     s.add(submitted); s.flush()
@@ -221,7 +221,7 @@ def _ensure_demo_data(s, g):
                 f"{pooja.id}:packing": 130,
             },
             "approvals": {"leader": True, "members": [member.id, kavita.id, pooja.id]},
-            "checklist": [{"id": "colour", "label": "Maroon fabric"}, {"id": "finish", "label": "Neat stitching"}],
+            "checklist": [{"id": "colour", "text": "Maroon fabric"}, {"id": "finish", "text": "Neat stitching"}],
         },
     )
     s.add(in_production); s.flush()
