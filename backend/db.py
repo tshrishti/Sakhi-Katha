@@ -32,6 +32,7 @@ class User(Base):                      # role: buyer | seller (SHG member) | lea
     active = Column(Boolean, default=True); consent_at = Column(Float); lang = Column(String, default="en")
     preferred_language = Column(String, default="en")
     preferred_group_id = Column(Integer)
+    voice_first = Column(Boolean, nullable=False, default=False)
     buyer_reminders_enabled = Column(Boolean, nullable=False, default=True)
     last_active_at = Column(Float)
 
@@ -262,12 +263,16 @@ def ensure_columns():
     if "buyer_reminders_enabled" not in user_columns:
         with engine.begin() as c:
             c.execute(text("ALTER TABLE users ADD COLUMN buyer_reminders_enabled BOOLEAN NOT NULL DEFAULT TRUE"))
+    if "voice_first" not in user_columns:
+        with engine.begin() as c:
+            c.execute(text("ALTER TABLE users ADD COLUMN voice_first BOOLEAN NOT NULL DEFAULT FALSE"))
     with engine.begin() as c:
         c.execute(text(
             "UPDATE users SET preferred_language = COALESCE(NULLIF(lang, ''), 'en') "
             "WHERE preferred_language IS NULL OR preferred_language = ''"
         ))
         c.execute(text("UPDATE users SET buyer_reminders_enabled = TRUE WHERE buyer_reminders_enabled IS NULL"))
+        c.execute(text("UPDATE users SET voice_first = FALSE WHERE voice_first IS NULL"))
     join_request_columns = {c["name"] for c in inspect(engine).get_columns("join_requests")}
     if "consent_at" not in join_request_columns:
         with engine.begin() as c: c.execute(text("ALTER TABLE join_requests ADD COLUMN consent_at FLOAT"))

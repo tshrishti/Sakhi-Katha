@@ -1,7 +1,10 @@
+import time
+
 import pytest
 
 import bot
 import buyer_bot
+import convo
 import db
 import engine
 import i18n
@@ -9,6 +12,7 @@ import llm
 import notify
 import ratecards
 import svc
+import voice
 
 
 BUYER = "+919000000002"
@@ -76,6 +80,134 @@ def test_buyer_intents_cover_five_languages_and_local_digits():
             assert buyer_bot.detect_intent(phrase) == intent, language
     assert buyer_bot.normalize_digits("অর্ডার ১২") == "অর্ডার 12"
     assert buyer_bot.order_number("ஆர்டர் #௧") == 1
+
+
+def test_spoken_yes_no_again_and_language_change_intents_cover_all_languages():
+    phrases = {
+        "en": ("yes", "no", "again", "change language"),
+        "hi": ("हाँ", "नहीं", "फिर से", "भाषा बदलें"),
+        "mr": ("होय", "नाही", "पुन्हा सांगा", "भाषा बदला"),
+        "bn": ("হ্যাঁ", "না", "আবার বলুন", "ভাষা বদলান"),
+        "ta": ("ஆம்", "இல்லை", "மீண்டும் சொல்லுங்கள்", "மொழியை மாற்று"),
+    }
+    for language, utterances in phrases.items():
+        assert voice.detect_intent(utterances[0], language) == "yes"
+        assert voice.detect_intent(utterances[1], language) == "no"
+        assert voice.detect_intent(utterances[2], language) == "again"
+        assert voice.detect_intent(utterances[3], language) == "change_language"
+        assert voice.spoken_digit(voice.number_to_words(2, language), language) == "2"
+    assert voice.spoken_language_code("two") == "hi"
+    assert voice.spoken_language_code("दोन") == "hi"
+    assert voice.spoken_language_code("দুই") == "hi"
+    assert voice.spoken_language_code("இரண்டு") == "hi"
+
+
+def test_spoken_confirmations_and_replay_work_in_all_languages(world):
+    phrases = {
+        "en": ("yes", "no", "again"),
+        "hi": ("हाँ", "नहीं", "फिर से"),
+        "mr": ("होय", "नाही", "पुन्हा सांगा"),
+        "bn": ("হ্যাঁ", "না", "আবার বলুন"),
+        "ta": ("ஆம்", "இல்லை", "மீண்டும் சொல்லுங்கள்"),
+    }
+    order_id = create_order(world)
+    for language, (yes, no, again) in phrases.items():
+        with db.S() as session:
+            buyer = session.query(db.User).filter_by(phone=BUYER).one()
+            buyer.voice_first = True
+            buyer.lang = buyer.preferred_language = language
+            state = session.get(db.ChatState, BUYER)
+            if not state:
+                state = db.ChatState(
+                    phone=BUYER, history=[], lang=language, updated_at=time.time(),
+                )
+                session.add(state)
+            state.step = "buyer_request_confirm"
+            state.data = {"order_id": order_id, "kind": "cancel", "message": ""}
+            state.lang = language
+            state.updated_at = time.time()
+            session.commit()
+
+        with db.S() as session:
+            before = session.query(db.BuyerRequest).count()
+        denied = bot.handle("whatsapp:" + BUYER, no, None, {"kind": "voice"})
+        assert denied
+        with db.S() as session:
+            assert session.query(db.BuyerRequest).count() == before
+
+        with db.S() as session:
+            state = session.get(db.ChatState, BUYER)
+            state.step = "buyer_request_confirm"
+            state.data = {"order_id": order_id, "kind": "cancel", "message": ""}
+            state.updated_at = time.time()
+            session.commit()
+        bot.handle("whatsapp:" + BUYER, yes, None, {"kind": "voice"})
+        with db.S() as session:
+            assert session.query(db.BuyerRequest).count() == before + 1
+
+        bot.record_voice_reply(BUYER, "The last spoken reply.")
+        replay = bot.handle("whatsapp:" + BUYER, again, None, {"kind": "voice"})
+        assert replay == "The last spoken reply."
+        assert replay.voice_replay is True
+        bot.record_voice_reply(BUYER, replay.voice_text, replay=True)
+        assert bot.handle("whatsapp:" + BUYER, again, None, {"kind": "voice"}) == i18n.t(
+            "voice_replay_used", language
+        )
+
+
+def test_voice_note_can_answer_an_active_confirmation_without_stored_opt_in(world):
+    order_id = create_order(world)
+    with db.S() as session:
+        buyer = session.query(db.User).filter_by(phone=BUYER).one()
+        buyer.voice_first = False
+        state = session.get(db.ChatState, BUYER) or db.ChatState(
+            phone=BUYER, history=[], lang="en", updated_at=time.time(),
+        )
+        state.step = "buyer_request_confirm"
+        state.data = {"order_id": order_id, "kind": "cancel", "message": ""}
+        state.updated_at = time.time()
+        session.add(state)
+        session.commit()
+        before = session.query(db.BuyerRequest).count()
+
+    bot.handle("whatsapp:" + BUYER, "yes", None, {"kind": "voice"})
+    with db.S() as session:
+        assert session.query(db.BuyerRequest).count() == before + 1
+
+
+def test_unclear_spoken_confirmation_never_writes_or_defaults_to_yes(
+        world, monkeypatch):
+    order_id = create_order(world)
+    with db.S() as session:
+        group_id = session.get(db.Order, order_id).group_id
+    handoffs = []
+    monkeypatch.setattr(
+        svc, "handoff",
+        lambda user, target_group, message: handoffs.append(target_group) or 1,
+    )
+    with db.S() as session:
+        buyer = session.query(db.User).filter_by(phone=BUYER).one()
+        buyer.voice_first = True
+        state = session.get(db.ChatState, BUYER) or db.ChatState(
+            phone=BUYER, history=[], lang="en", updated_at=time.time(),
+        )
+        state.step = "buyer_request_confirm"
+        state.data = {"order_id": order_id, "kind": "cancel", "message": ""}
+        state.updated_at = time.time()
+        session.add(state)
+        session.commit()
+    with db.S() as session:
+        before = session.query(db.BuyerRequest).count()
+
+    first = bot.handle("whatsapp:" + BUYER, "maybe", None, {"kind": "voice"})
+    assert first == i18n.t("voice_unclear_once", "en")
+    with db.S() as session:
+        assert session.query(db.BuyerRequest).count() == before
+    second = bot.handle("whatsapp:" + BUYER, "still unclear", None, {"kind": "voice"})
+    assert second == i18n.t("voice_escalated", "en")
+    assert handoffs == [group_id]
+    with db.S() as session:
+        assert session.query(db.BuyerRequest).count() == before
 
 
 def test_buyer_templates_cover_every_locale_and_quote_goldens():

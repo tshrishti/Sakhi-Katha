@@ -433,10 +433,14 @@ def test_language_change_updates_preferred_language_and_voice_command_waits_for_
         assert user.lang == "mr" and user.preferred_language == "mr"
 
 
-def test_whatsapp_voice_requires_clear_asr_and_sends_text_with_audio(monkeypatch, world):
+def test_whatsapp_voice_reply_is_audio_only(monkeypatch, world):
     import main
     import language_service
     import voice
+    import notify
+
+    spoken = []
+    sent = []
 
     async def recognized(*args, **kwargs):
         return language_service.ASRResult(
@@ -449,7 +453,15 @@ def test_whatsapp_voice_requires_clear_asr_and_sends_text_with_audio(monkeypatch
     monkeypatch.setattr(voice, "transcribe_with_confidence", recognized)
     monkeypatch.setattr(voice, "delete_twilio_media", deleted)
     monkeypatch.setattr(voice, "create_public_audio_url",
-                        lambda *args, **kwargs: asyncio.sleep(0, result="https://public.test/reply.ogg"))
+                        lambda text, *args, **kwargs: (
+                            spoken.append(text),
+                            asyncio.sleep(0, result="https://public.test/reply.ogg"),
+                        )[1])
+    async def send_audio(phone, url):
+        sent.append((phone, url))
+        return True
+
+    monkeypatch.setattr(notify, "send_voice_reply", send_audio)
     monkeypatch.setattr(llm, "extract_details", lambda parts, today=None: {
         "order": {"product": "Cloth bag", "qty": 200, "offered_price": 60,
                   "deadline_days": 15, "delivery_date": None, "colour": None},
@@ -463,8 +475,240 @@ def test_whatsapp_voice_requires_clear_asr_and_sends_text_with_audio(monkeypatch
         "MediaContentType0": "audio/ogg",
     })
     assert response.status_code == 200
-    assert "Please confirm these details" in response.text
-    assert "<Body>" in response.text and "<Media>https://public.test/reply.ogg</Media>" in response.text
+    assert "<Body>" not in response.text
+    assert "<Media>" not in response.text
+    assert "Please confirm these details" in spoken[0]
+    assert sent == [("whatsapp:" + BUYER, "https://public.test/reply.ogg")]
+
+
+def test_voice_first_tts_failure_falls_back_to_text_and_logs_without_sensitive_data(
+        monkeypatch, caplog, world):
+    import language_service
+    import main
+    import svc
+    import voice
+
+    handoffs = []
+    monkeypatch.setattr(
+        svc, "handoff",
+        lambda user, group_id, message: handoffs.append((group_id, message)) or 1,
+    )
+    with db.S() as session:
+        buyer = session.scalars(db.select(db.User).where(db.User.phone == BUYER)).one()
+        buyer.voice_first = True
+        session.commit()
+
+    async def recognized(*args, **kwargs):
+        return language_service.ASRResult("status", 0.9)
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    async def tts_failure(*args, **kwargs):
+        raise RuntimeError("provider failed")
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", recognized)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    monkeypatch.setattr(voice, "create_public_audio_url", tts_failure)
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": "SM-voice-tts-failure",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert response.status_code == 200
+    assert "<Body>" in response.text and "<Media>" not in response.text
+    assert "Voice reply audio creation failed (RuntimeError)" in caplog.text
+    assert BUYER not in caplog.text
+    assert handoffs and "Voice-first replies are unavailable for language en." in handoffs[0][1]
+
+
+def test_voice_first_audio_send_failure_falls_back_to_text_and_logs_safely(
+        monkeypatch, caplog, world):
+    import main
+    import notify
+    import voice
+
+    with db.S() as session:
+        buyer = session.scalars(db.select(db.User).where(db.User.phone == BUYER)).one()
+        buyer.voice_first = True
+        session.commit()
+
+    async def audio_url(*args, **kwargs):
+        return "https://public.test/reply.ogg"
+
+    async def send_failure(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(voice, "create_public_audio_url", audio_url)
+    monkeypatch.setattr(notify, "send_voice_reply", send_failure)
+    response = TestClient(world.app).post("/whatsapp", data={
+        "From": "whatsapp:" + BUYER, "Body": "status", "MessageSid": "SM-voice-send-failure",
+        "NumMedia": "0",
+    })
+    assert response.status_code == 200
+    assert "<Body>" in response.text and "<Media>" not in response.text
+    assert "Voice-first audio send failed; using text fallback" in caplog.text
+    assert BUYER not in caplog.text
+
+
+def test_leader_can_set_voice_first_and_language_only_for_own_group(world):
+    leader = world.login(LEADER)
+    added = leader.post("/api/leader/members", json={
+        "name": "Voice Member", "phone": "+919000000155", "skills": ["stitching"],
+        "capacity": 20, "language": "ta", "voice_first": True,
+    })
+    assert added.status_code == 200
+    member = next(item for item in leader.get("/api/leader/members").json()
+                  if item["phone"] == "+919000000155")
+    assert member["voice_first"] is True and member["language"] == "ta"
+    default_member = leader.post("/api/leader/members", json={
+        "name": "Default voice setting", "phone": "+919000000157",
+        "skills": ["cutting"], "capacity": 10,
+    })
+    assert default_member.status_code == 200
+    assert next(item for item in leader.get("/api/leader/members").json()
+                if item["phone"] == "+919000000157")["voice_first"] is False
+
+    with db.S() as session:
+        first_group = session.query(db.Group).first()
+        other_group = db.Group(name="Other group")
+        session.add(other_group)
+        session.flush()
+        other_leader = db.User(
+            phone="+919000000199", name="Other leader", role="leader",
+            group_id=other_group.id,
+        )
+        session.add(other_leader)
+        session.commit()
+        other_member = db.User(
+            phone="+919000000198", name="Other member", role="seller",
+            group_id=other_group.id,
+        )
+        session.add(other_member)
+        session.commit()
+        other_member_id = other_member.id
+        member_id = next(row.id for row in session.query(db.User)
+                         if row.phone == "+919000000155")
+
+    assert leader.put(f"/api/leader/members/{member_id}",
+                      json={"voice_first": False}).json()["voice_first"] is False
+    assert leader.put(f"/api/leader/members/{member_id}",
+                      json={"voice_first": "false"}).status_code == 422
+    assert leader.put(f"/api/leader/members/{other_member_id}",
+                      json={"voice_first": True}).status_code == 404
+    assert world.login(BUYER).put(
+        f"/api/leader/members/{member_id}", json={"voice_first": True}
+    ).status_code == 403
+    assert world.login(BUYER).post("/api/leader/members", json={
+        "name": "No", "phone": "+919000000156",
+    }).status_code == 403
+
+
+def test_voice_first_onboarding_accepts_spoken_language_choice(world, monkeypatch):
+    monkeypatch.setenv("OPEN_REGISTRATION", "1")
+    first = bot.handle("whatsapp:+919000000188", "", None, {"kind": "voice"})
+    assert "Choose your language" in first
+    selected = bot.handle("whatsapp:+919000000188", "தமிழ்", None, {"kind": "voice"})
+    assert "உங்கள் பெயர்" in selected
+    assert bot.voice_first_for_sender("+919000000188")
+
+
+def test_voice_first_onboarding_asr_tries_the_spoken_language_choice(
+        monkeypatch, world):
+    import language_service
+    import main
+    import notify
+    import voice
+
+    monkeypatch.setenv("OPEN_REGISTRATION", "1")
+    phone = "whatsapp:+919000000189"
+    async def unexpected_asr(*args, **kwargs):
+        raise AssertionError("ASR should wait until the language options have been spoken")
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    async def audio_url(*args, **kwargs):
+        return "https://public.test/reply.ogg"
+
+    async def send_audio(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", unexpected_asr)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    monkeypatch.setattr(voice, "create_public_audio_url", audio_url)
+    monkeypatch.setattr(notify, "send_voice_reply", send_audio)
+    client = TestClient(world.app)
+    first = client.post("/whatsapp", data={
+        "From": phone, "Body": "", "MessageSid": "SM-voice-language-start",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert first.status_code == 200 and "<Body>" not in first.text
+    assert bot.language_choice_pending(phone)
+
+    async def recognized(*args, **kwargs):
+        return language_service.ASRResult("தமிழ்", 0.9)
+
+    monkeypatch.setattr(voice, "transcribe_language_choice", recognized)
+    response = client.post("/whatsapp", data={
+        "From": phone, "Body": "", "MessageSid": "SM-voice-language-choice",
+        "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+        "MediaContentType0": "audio/ogg",
+    })
+    assert response.status_code == 200
+    assert bot.language_for_sender(phone) == "ta"
+    assert bot.voice_first_for_sender(phone)
+
+
+def test_unrecognized_voice_confirmation_escalates_without_writing(
+        monkeypatch, world):
+    import main
+    import notify
+    import voice
+
+    place()
+    order_id = orders(world, "buyer")[0]["id"]
+    with db.S() as session:
+        buyer = session.scalars(db.select(db.User).where(db.User.phone == BUYER)).one()
+        buyer.voice_first = True
+        state = session.get(db.ChatState, BUYER) or db.ChatState(
+            phone=BUYER, history=[], lang="en", updated_at=time.time(),
+        )
+        state.step = "buyer_request_confirm"
+        state.data = {"order_id": order_id, "kind": "cancel", "message": ""}
+        session.add(state)
+        session.commit()
+        before = session.query(db.BuyerRequest).count()
+
+    async def unclear(*args, **kwargs):
+        return None
+
+    async def deleted(*args, **kwargs):
+        return True
+
+    async def audio_url(*args, **kwargs):
+        return "https://public.test/reply.ogg"
+
+    async def send_audio(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(voice, "transcribe_with_confidence", unclear)
+    monkeypatch.setattr(voice, "delete_twilio_media", deleted)
+    monkeypatch.setattr(voice, "create_public_audio_url", audio_url)
+    monkeypatch.setattr(notify, "send_voice_reply", send_audio)
+    client = TestClient(world.app)
+    response = None
+    for sid in ("SM-unclear-1", "SM-unclear-2"):
+        response = client.post("/whatsapp", data={
+            "From": "whatsapp:" + BUYER, "Body": "", "MessageSid": sid,
+            "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
+            "MediaContentType0": "audio/ogg",
+        })
+        assert response.status_code == 200
+    with db.S() as session:
+        assert session.query(db.BuyerRequest).count() == before
+        assert session.get(db.ChatState, BUYER).step is None
 
 
 def test_whatsapp_low_confidence_voice_falls_back_to_typing(monkeypatch, world):

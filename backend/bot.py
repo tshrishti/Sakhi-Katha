@@ -3,7 +3,7 @@ Like MaaSakhi: short messages, the number identifies the user, language is chose
 Unknown numbers get nothing unless OPEN_REGISTRATION=1 (then they register themselves like in MaaSakhi); otherwise the leader adds members."""
 import logging, time
 from sqlalchemy import select
-import auth, bootstrap, convo, db, i18n, svc
+import auth, bootstrap, convo, db, i18n, svc, voice
 import pay_explainer
 
 SEEN, PREF, ONB = set(), {}, {}
@@ -11,9 +11,10 @@ SKILLS = {"1": "cutting", "2": "stitching", "3": "finishing", "4": "packing"}
 log = logging.getLogger("sakhi.bot")
 
 class BotMessage(str):
-    def __new__(cls, text, voice_text=None):
+    def __new__(cls, text, voice_text=None, voice_replay=False):
         result = super().__new__(cls, text)
         result.voice_text = voice_text
+        result.voice_replay = voice_replay
         return result
 
 
@@ -54,6 +55,94 @@ def _clear_pay_flow(phone):
         )]
         state.updated_at = time.time()
         s.commit()
+
+
+def _voice_history(phone):
+    with db.S() as s:
+        state = s.get(db.ChatState, phone)
+        history = state.history if state and isinstance(state.history, list) else []
+        return [dict(item) for item in history if isinstance(item, dict)]
+
+
+def _save_voice_history(phone, item):
+    with db.S() as s:
+        state = s.get(db.ChatState, phone) or db.ChatState(
+            phone=phone, step=None, data={}, history=[], lang="en", updated_at=time.time()
+        )
+        history = [entry for entry in (state.history or [])
+                   if not (isinstance(entry, dict) and entry.get("kind") == item["kind"])]
+        history.append(item)
+        state.history, state.updated_at = history[-20:], time.time()
+        s.merge(state)
+        s.commit()
+
+
+def _repeat_voice_reply(phone, language):
+    now = time.time()
+    rows = [item for item in _voice_history(phone)
+            if item.get("kind") == "voice_last_reply" and item.get("expires", 0) > now]
+    if not rows:
+        return BotMessage(i18n.t("voice_replay_empty", language))
+    last = rows[-1]
+    if last.get("replayed"):
+        return BotMessage(i18n.t("voice_replay_used", language))
+    return BotMessage(last["text"], voice_text=last["text"], voice_replay=True)
+
+
+def record_voice_reply(sender, text, replay=False):
+    if not text:
+        return
+    phone = auth.norm(sender)
+    if replay:
+        now = time.time()
+        rows = [item for item in _voice_history(phone)
+                if item.get("kind") == "voice_last_reply"
+                and item.get("expires", 0) > now]
+        if rows and rows[-1].get("text") == str(text) and not rows[-1].get("replayed"):
+            last = rows[-1]
+            last["replayed"] = True
+            _save_voice_history(phone, last)
+        return
+    _save_voice_history(auth.norm(sender), {
+        "kind": "voice_last_reply", "text": str(text),
+        "expires": time.time() + 300, "replayed": False,
+    })
+
+
+def flag_voice_tts_unavailable(sender, language):
+    phone = auth.norm(sender)
+    now = time.time()
+    if any(item.get("kind") == "voice_tts_alert" and item.get("expires", 0) > now
+           for item in _voice_history(phone)):
+        return
+    _save_voice_history(phone, {
+        "kind": "voice_tts_alert", "expires": now + 86400,
+    })
+    with db.S() as s:
+        member = s.scalars(select(db.User).where(
+            db.User.phone == phone, db.User.active == True
+        )).first()  # noqa: E712
+        user = {"role": member.role, "group_id": member.group_id} if member else {}
+    svc.handoff(
+        user, user.get("group_id"),
+        f"Voice-first replies are unavailable for language {language}. "
+        "Please help the member choose a supported language or contact them.",
+    )
+
+
+def voice_first_for_sender(sender):
+    phone = auth.norm(sender)
+    with db.S() as s:
+        user = s.scalars(select(db.User).where(
+            db.User.phone == phone, db.User.active == True
+        )).first()  # noqa: E712
+        if user:
+            return bool(user.voice_first)
+        state = s.get(db.ChatState, phone)
+        return bool(
+            state and (state.step or "").startswith("onboard_")
+            and (state.data or {}).get("voice_first")
+        )
 
 
 def _pay_explanation_reply(user, period=None, order_id=None):
@@ -305,9 +394,13 @@ def _onboard_state(phone):
             return None
         if time.time() - (state.updated_at or 0) > convo.TTL:
             lang = state.lang or "en"
-            state.step, state.data, state.updated_at = "onboard_lang", {}, time.time()
+            voice_first = bool((state.data or {}).get("voice_first"))
+            state.step, state.data, state.updated_at = "onboard_lang", {
+                "voice_first": voice_first,
+            }, time.time()
             s.commit()
-            return {"step": "onboard_lang", "data": {}, "expired": True, "lang": lang}
+            return {"step": "onboard_lang", "data": {"voice_first": voice_first},
+                    "expired": True, "lang": lang}
         return {"step": state.step, "data": dict(state.data or {}), "expired": False,
                 "lang": state.lang or "en"}
 
@@ -327,22 +420,48 @@ def _onboard_clear(phone):
             state.step, state.data, state.updated_at = None, {}, time.time()
             s.commit()
 
-def _onboard(phone, t, msg_id):
+
+def _onboard_unclear(phone, step, data, lang):
+    tries = int(data.get("voice_unclear", 0)) + 1
+    if tries == 1:
+        data["voice_unclear"] = tries
+        _onboard_save(phone, step, data, lang)
+        return i18n.t("voice_registration_unclear", lang)
+    _onboard_clear(phone)
+    return i18n.t("voice_registration_escalated", lang)
+
+
+def _onboard_prompt(key, language, voice_first):
+    if voice_first:
+        return i18n.t(key, language)
+    return i18n.legacy_t(key, language)
+
+
+def _onboard(phone, t, msg_id, voice_first=False):
     """Persist registration progress in ChatState; role and consent are explicit."""
     state = _onboard_state(phone)
     if not state:
-        _onboard_save(phone, "onboard_lang")
-        return i18n.t("welcome_language", "en")
+        _onboard_save(phone, "onboard_lang", {"voice_first": bool(voice_first)})
+        return _onboard_prompt("welcome_language", "en", voice_first)
     data, step, lang = state["data"], state["step"], state["lang"]
+    voice_first = bool(data.get("voice_first") or voice_first)
     text = (t or "").strip()
     word = " ".join(text.lower().split())
+    if step == "onboard_lang" and voice_first:
+        spoken_code = voice.spoken_language_code(text)
+        if spoken_code:
+            text = word = spoken_code
     if state["expired"]:
-        return i18n.t("session_expired", lang) + "\n" + i18n.t("welcome_language", lang)
+        return _onboard_prompt("session_expired", lang, voice_first) + "\n" + _onboard_prompt(
+            "welcome_language", lang, voice_first
+        )
     if word in i18n.LANGUAGE_ALIASES:
         lang = i18n.LANGUAGE_ALIASES[word]
         if step == "onboard_lang":
-            _onboard_save(phone, "onboard_name", {"lang": lang}, lang)
-            return i18n.t("ask_name", lang)
+            _onboard_save(phone, "onboard_name", {
+                "lang": lang, "voice_first": voice_first,
+            }, lang)
+            return _onboard_prompt("ask_name", lang, voice_first)
         _onboard_save(phone, step, data, lang)
         prompt = {
             "onboard_lang": "welcome_language",
@@ -352,13 +471,13 @@ def _onboard(phone, t, msg_id):
             "onboard_skill": "ask_skill",
             "onboard_group_code": "ask_group_code",
         }[step]
-        return i18n.t(prompt, lang)
+        return _onboard_prompt(prompt, lang, voice_first)
     if word in ("cancel", "stop", "exit"):
         _onboard_clear(phone)
         return i18n.t("cancelled", lang)
     if word in ("9", "menu", "help"):
-        _onboard_save(phone, "onboard_lang", {}, lang)
-        return i18n.t("welcome_language", lang)
+        _onboard_save(phone, "onboard_lang", {"voice_first": voice_first}, lang)
+        return _onboard_prompt("welcome_language", lang, voice_first)
     if word in ("0", "back"):
         previous = {
             "onboard_name": "onboard_lang",
@@ -374,15 +493,18 @@ def _onboard(phone, t, msg_id):
             "onboard_group_code": {"lang", "name", "role", "consent", "skill"},
         }[previous]
         data = {k: v for k, v in data.items() if k in keep}
+        data["voice_first"] = voice_first
         _onboard_save(phone, previous, data, lang)
-        prompt = {
-            "onboard_lang": i18n.t("welcome_language", lang),
-            "onboard_name": i18n.t("ask_name", lang),
-            "onboard_role": i18n.t("ask_role", lang),
-            "onboard_consent": i18n.t("consent_buyer" if data.get("role") == "buyer" else "consent_member", lang),
-            "onboard_skill": i18n.t("ask_skill", lang),
-        }[previous]
-        return prompt
+        return _onboard_prompt(
+            {
+                "onboard_lang": "welcome_language",
+                "onboard_name": "ask_name",
+                "onboard_role": "ask_role",
+                "onboard_consent": "consent_buyer" if data.get("role") == "buyer" else "consent_member",
+                "onboard_skill": "ask_skill",
+            }[previous],
+            lang, voice_first,
+        )
     if step == "onboard_lang":
         code = None
         if word.isdigit():
@@ -391,28 +513,53 @@ def _onboard(phone, t, msg_id):
         else:
             code = i18n.LANGS.get(word)
         if code not in i18n.LANGUAGE_CODES:
-            return i18n.t("invalid_choice", "en") + "\n" + i18n.t("welcome_language", "en")
-        _onboard_save(phone, "onboard_name", {"lang": code}, code)
-        return i18n.t("ask_name", code)
+            if data.get("voice_first"):
+                return _onboard_unclear(phone, step, data, lang)
+            return i18n.legacy_t("invalid_choice", "en") + "\n" + _onboard_prompt(
+                "welcome_language", "en", voice_first
+            )
+        _onboard_save(phone, "onboard_name", {
+            "lang": code, "voice_first": bool(data.get("voice_first")),
+        }, code)
+        return _onboard_prompt("ask_name", code, voice_first)
     if step == "onboard_name":
         if not text:
-            return i18n.t("invalid_choice", lang) + "\n" + i18n.t("ask_name", lang)
+            return i18n.legacy_t("invalid_choice", lang) + "\n" + _onboard_prompt(
+                "ask_name", lang, voice_first
+            )
         data["name"] = text[:40]
         _onboard_save(phone, "onboard_role", data, lang)
-        return i18n.t("ask_role", lang)
+        return _onboard_prompt("ask_role", lang, voice_first)
     if step == "onboard_role":
-        if word not in ("1", "2"):
-            return i18n.t("invalid_choice", lang) + "\n" + i18n.t("ask_role", lang)
-        data["role"] = "seller" if word == "1" else "buyer"
+        member_words = {"1", "member", "seller", "worker", "सदस्य", "कामगार", "सदस्य", "সদস্য", "உறுப்பினர்"}
+        buyer_words = {"2", "buyer", "खरीदार", "खरेदीदार", "ক্রেতা", "வாங்குபவர்"}
+        if word in member_words:
+            data["role"] = "seller"
+        elif word in buyer_words:
+            data["role"] = "buyer"
+        else:
+            if data.get("voice_first"):
+                return _onboard_unclear(phone, step, data, lang)
+            return i18n.legacy_t("invalid_choice", lang) + "\n" + _onboard_prompt(
+                "ask_role", lang, voice_first
+            )
         _onboard_save(phone, "onboard_consent", data, lang)
-        return i18n.t("consent_member" if word == "1" else "consent_buyer", lang)
+        return _onboard_prompt(
+            "consent_member" if data["role"] == "seller" else "consent_buyer",
+            lang, voice_first,
+        )
     if step == "onboard_consent":
-        if word in ("2", "no", "nahi", "nahin", "नहीं", "नही", "ಇಲ್ಲ"):
+        consent_intent = voice.detect_intent(word, lang) if data.get("voice_first") else None
+        if word in ("2", "no", "nahi", "nahin", "नहीं", "नही", "ಇಲ್ಲ") or consent_intent == "no":
             _onboard_clear(phone)
             return i18n.t("declined_consent", lang)
-        if word not in ("1", "yes", "haan", "ha", "हाँ", "हां", "ಹೌದು"):
+        if word not in ("1", "yes", "haan", "ha", "हाँ", "हां", "ಹೌದು") and consent_intent != "yes":
             key = "consent_buyer" if data.get("role") == "buyer" else "consent_member"
-            return i18n.t("invalid_choice", lang) + "\n" + i18n.t(key, lang)
+            if data.get("voice_first"):
+                return _onboard_unclear(phone, step, data, lang)
+            return i18n.legacy_t("invalid_choice", lang) + "\n" + _onboard_prompt(
+                key, lang, voice_first
+            )
         data["consent"] = True
         if data.get("role") == "buyer":
             try:
@@ -424,16 +571,30 @@ def _onboard(phone, t, msg_id):
             convo._save(phone, "menu", {})
             return i18n.t("registered_buyer", lang, name=data["name"])
         _onboard_save(phone, "onboard_skill", data, lang)
-        return i18n.t("ask_skill", lang)
+        return _onboard_prompt("ask_skill", lang, voice_first)
     if step == "onboard_skill":
-        if word not in SKILLS:
-            return i18n.t("invalid_choice", lang) + "\n" + i18n.t("ask_skill", lang)
-        data["skill"] = SKILLS[word]
+        spoken_skills = {
+            "cutting": {"cutting", "कटाई", "कापणे", "কাটা", "வெட்டுதல்"},
+            "stitching": {"stitching", "सिलाई", "शिवणकाम", "সেলাই", "தைத்தல்"},
+            "finishing": {"finishing", "फिनिशिंग", "समाप्ती", "ফিনিশিং", "முடித்தல்"},
+            "packing": {"packing", "पैकिंग", "पॅकिंग", "প্যাকিং", "பொதி செய்தல்"},
+        }
+        skill = next((name for name, phrases in spoken_skills.items()
+                      if word in phrases), SKILLS.get(word))
+        if not skill:
+            if data.get("voice_first"):
+                return _onboard_unclear(phone, step, data, lang)
+            return i18n.legacy_t("invalid_choice", lang) + "\n" + _onboard_prompt(
+                "ask_skill", lang, voice_first
+            )
+        data["skill"] = skill
         _onboard_save(phone, "onboard_group_code", data, lang)
         return i18n.t("ask_group_code", lang)
     if step == "onboard_group_code":
         if not text:
-            return i18n.t("invalid_choice", lang) + "\n" + i18n.t("ask_group_code", lang)
+            return i18n.legacy_t("invalid_choice", lang) + "\n" + _onboard_prompt(
+                "ask_group_code", lang, voice_first
+            )
         try:
             svc.submit_join_request(phone, data["name"], data["skill"], lang, text, consent=True)
         except svc.Err as e:
@@ -588,6 +749,7 @@ def _pending_action(user, phone, text):
     return None
 
 def handle(sender, text, msg_id=None, media=None):
+    media = media or {}
     if msg_id:
         if msg_id in SEEN: return None                       # WhatsApp may redeliver: act once
         SEEN.add(msg_id)
@@ -598,7 +760,8 @@ def handle(sender, text, msg_id=None, media=None):
             x.last_active_at = time.time()
             s.commit()
         u = {"id": x.id, "name": x.name, "role": x.role, "group_id": x.group_id, "preferred_group_id": x.preferred_group_id,
-             "phone": x.phone, "lang": x.preferred_language or x.lang or "en"} if x else None
+             "phone": x.phone, "lang": x.preferred_language or x.lang or "en",
+             "voice_first": bool(x.voice_first)} if x else None
     t = (text or "").strip()
     if not u:
         if svc.pending_join_request(phone):
@@ -608,13 +771,32 @@ def handle(sender, text, msg_id=None, media=None):
                 )).first()
             return i18n.t("join_waiting", pending.lang if pending else "en")
         if svc.open_registration():
-            try: return _onboard(phone, t, msg_id)
+            try: return _onboard(phone, t, msg_id, media.get("kind") == "voice" or voice_first_for_sender(phone))
             except svc.Err:
                 return i18n.t("unregistered", "en")
         return i18n.t("unregistered", "en")
     w = t.lower().split()
-    if (media or {}).get("kind") == "voice" and not (media or {}).get("voice_confirmed"):
+    voice_first = bool(u["voice_first"] or media.get("kind") == "voice")
+    media["voice_first"] = voice_first
+    intent = voice.detect_intent(t, u["lang"]) if voice_first else None
+    if intent == "again":
+        return _repeat_voice_reply(phone, u["lang"])
+    if intent == "change_language":
+        return i18n.t("welcome_language", u["lang"])
+    language_word = " ".join(t.lower().split())
+    if voice_first and language_word in i18n.LANGS:
+        code = i18n.LANGS[language_word]
+        if code in i18n.LANGUAGE_CODES:
+            svc.set_lang(u, code)
+            return i18n.t("lang_set", code, language=i18n.language_name(code))
+    if voice_first:
+        digit = voice.spoken_digit(t, u["lang"])
+        if digit is not None:
+            t, w = digit, [digit]
+    if (media.get("kind") == "voice" and not u["voice_first"]
+            and not media.get("voice_confirmed")):
         try:
+            media["voice_first"] = True
             voice_reply = convo.handle(u, phone, t, w, media)
             if isinstance(voice_reply, convo.VoiceReplay):
                 return handle(sender, voice_reply.text, None,
@@ -696,4 +878,19 @@ def language_for_sender(sender):
         user = s.scalars(select(db.User).where(
             db.User.phone == phone, db.User.active == True
         )).first()  # noqa: E712
-        return (user.preferred_language or user.lang or "en") if user else None
+        if user:
+            return user.preferred_language or user.lang or "en"
+        state = s.get(db.ChatState, phone)
+        if state and (state.step or "").startswith("onboard_"):
+            return state.lang or "en"
+        return None
+
+
+def language_choice_pending(sender):
+    phone = auth.norm(sender)
+    with db.S() as s:
+        state = s.get(db.ChatState, phone)
+        return bool(
+            state and state.step == "onboard_lang"
+            and (state.data or {}).get("voice_first")
+        )

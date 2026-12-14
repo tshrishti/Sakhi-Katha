@@ -1441,19 +1441,56 @@ def resolve_dispute(user, oid, idx, note=""):
         o = _order(s, oid, user); ds = [dict(d) for d in o.data.get("disputes", [])]
         if not 0 <= idx < len(ds): raise Err(404, "Dispute not found")
         ds[idx].update(open=False, note=str(note)[:300]); _set(o, disputes=ds); _log(s, o, "dispute.resolved", user, {"idx": idx}); _settle(s, o, user); s.commit(); return _view(s, o, user)
-def add_member(user, phone, name, skills, capacity):
+def add_member(user, phone, name, skills, capacity, language="en", voice_first=False):
     from auth import norm
     _leader_only(user)
+    if language not in i18n.LANGUAGE_CODES:
+        raise Err(422, "Choose a supported language")
+    if voice_first is None:
+        voice_first = False
+    elif not isinstance(voice_first, bool):
+        raise Err(422, "Voice-first preference must be true or false")
     with db.S() as s:
         p = norm(phone)
         if s.scalars(select(db.User).where(db.User.phone == p)).first(): raise Err(409, "Phone already registered")
-        s.add(db.User(phone=p, name=str(name)[:80], role="seller", group_id=user["group_id"], skills=list(skills or []), capacity=int(capacity or 0))); s.commit()
+        s.add(db.User(phone=p, name=str(name)[:80], role="seller", group_id=user["group_id"],
+                      skills=list(skills or []), capacity=int(capacity or 0), lang=language,
+                      preferred_language=language, voice_first=bool(voice_first)))
+        s.commit()
         return {"ok": True}
+
+def update_member_preferences(user, member_id, language=None, voice_first=None):
+    _leader_only(user)
+    if language is not None and language not in i18n.LANGUAGE_CODES:
+        raise Err(422, "Choose a supported language")
+    if voice_first is not None and not isinstance(voice_first, bool):
+        raise Err(422, "Voice-first preference must be true or false")
+    if language is None and voice_first is None:
+        raise Err(422, "Provide a language or voice-first preference")
+    with db.S() as s:
+        member = s.scalars(select(db.User).where(
+            db.User.id == member_id,
+            db.User.group_id == user["group_id"],
+            db.User.role == "seller",
+            db.User.active == True,  # noqa: E712
+        )).first()
+        if not member:
+            raise Err(404, "Member not found")
+        if language is not None:
+            member.lang = language
+            member.preferred_language = language
+        if voice_first is not None:
+            member.voice_first = voice_first
+        s.commit()
+        return {"ok": True, "language": member.preferred_language or member.lang or "en",
+                "voice_first": bool(member.voice_first)}
+
 def members(user):
     _leader_only(user)
     with db.S() as s:
         return [{"id": m.id, "name": m.name, "phone": m.phone, "skills": m.skills,
-                 "capacity": m.capacity, "language": m.lang or "en", "last_active_at": m.last_active_at}
+                 "capacity": m.capacity, "language": m.preferred_language or m.lang or "en",
+                 "voice_first": bool(m.voice_first), "last_active_at": m.last_active_at}
                 for m in s.scalars(select(db.User).where(db.User.group_id == user["group_id"], db.User.role == "seller", db.User.active == True))]  # noqa: E712
 
 # ---- seller (SHG member): sees ONLY her own lines ----

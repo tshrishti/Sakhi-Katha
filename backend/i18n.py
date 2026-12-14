@@ -299,6 +299,12 @@ def t(key, lang, **kw):
             lang = "hi"
         template = d.get(lang or "en", d["en"])
     return template.format(**kw)
+
+def legacy_t(key, lang, **kw):
+    translations = M[key]
+    template = translations.get(lang or "en", translations["en"])
+    return template.format(**kw)
+
 def stage(s, lang):
     normalized = "hi" if lang == "hing" else lang
     return STAGE_NAMES.get(normalized, {}).get(s, STAGE_HI.get(s, s))
