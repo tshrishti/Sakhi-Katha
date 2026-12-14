@@ -175,6 +175,21 @@ def test_owner_phone_is_bootstrapped_and_can_switch_role(world, monkeypatch):
     assert "You are now" not in (bot.handle("whatsapp:" + BUYER, "role leader") or "")      # nobody else can switch roles
     assert world.login("+919000000002").get("/api/me").json()["role"] == "buyer"
 
+def test_demo_data_bootstraps_real_buyer_and_member(world, monkeypatch):
+    from sqlalchemy import select
+    monkeypatch.setenv("DEMO_DATA", "1")
+    bootstrap.ensure()
+    with db.S() as s:
+        buyer = s.scalars(select(db.User).where(db.User.phone == "+917827815488")).one()
+        member = s.scalars(select(db.User).where(db.User.phone == "+918810627776")).one()
+        demo_orders = [
+            o for o in s.scalars(select(db.Order)).all()
+            if o.data.get("demo_seed")
+        ]
+    assert buyer.role == "buyer"
+    assert member.role == "seller"
+    assert len(demo_orders) >= 3
+
 def test_whatsapp_self_registration_in_hindi(world):
     me = "whatsapp:+919811122233"
     assert "Choose your language" in bot.handle(me, "hello")

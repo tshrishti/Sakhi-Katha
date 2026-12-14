@@ -32,6 +32,8 @@ services:
         value: Owner
       - key: OWNER_ROLE
         value: leader
+      - key: DEMO_DATA
+        value: "1"
       - key: GROUP_NAME
         value: My SHG
       - key: OPEN_REGISTRATION
