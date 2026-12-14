@@ -105,9 +105,9 @@ function renderBuyerHome() {
     <article class="kpi"><strong>${active.length}</strong><span>Active orders</span></article>
     <article class="kpi"><strong>${needs.length}</strong><span>Needs your attention</span></article>
     <article class="kpi"><strong>${buyerData.orders.filter(order => order.status === 'closed').length}</strong><span>Delivered and closed</span></article>
-  </section><section class="card"><h2>Needs you</h2>${needs.length ? needs.map(order => `<p class="decision-row"><span>${buyerPending(order)} · Order #${order.id}</span><button class="secondary" onclick="location.hash='#orders'">Open</button></p>`).join('') : '<p class="muted">Nothing needs your attention right now.</p>'}</section>
-  <section class="card"><h2>Active orders</h2>${active.length ? active.slice(0,4).map(buyerOrderCard).join('') : '<p class="muted">No active orders. Start a new order when you are ready.</p>'}<button class="secondary" onclick="location.hash='#orders'">View all orders</button></section>
-  <section class="card"><h2>Recent updates</h2>${activity.length ? activity.map(item => `<p class="member-update">${buyerSafe(item.summary)}${item.order_id ? ` · Order #${item.order_id}` : ''} <span class="muted">${buyerDate(item.ts)}</span></p>`).join('') : '<p class="muted">Your order updates will appear here.</p>'}</section>`;
+  </section><section class="card needs-card"><h2>Needs you</h2>${needs.length ? needs.map(order => `<p class="decision-row"><span>${buyerPending(order)} · Order #${order.id}</span><button class="secondary" onclick="location.hash='#orders'">Open</button></p>`).join('') : '<p class="muted">Nothing needs your attention right now.</p>'}</section>
+  <section class="card active-card"><h2>Active orders</h2>${active.length ? active.slice(0,4).map(buyerOrderCard).join('') : '<p class="muted">No active orders. Start a new order when you are ready.</p>'}<button class="secondary" onclick="location.hash='#orders'">View all orders</button></section>
+  <section class="card recent-card"><h2>Recent updates</h2>${activity.length ? activity.map(item => `<p class="member-update">${buyerSafe(item.summary)}${item.order_id ? ` · Order #${item.order_id}` : ''} <span class="muted">${buyerDate(item.ts)}</span></p>`).join('') : '<p class="muted">Your order updates will appear here.</p>'}</section>`;
 }
 
 function renderBuyerOrders() {

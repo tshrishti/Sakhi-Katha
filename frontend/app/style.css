@@ -2,6 +2,78 @@
 @import url("css/base.css?v=phase3b");
 @import url("css/components.css?v=phase3b");
 
+/* Buyer dashboard desktop shell: keep this block after component imports
+   so it wins over older generic dashboard layouts. */
+@media (min-width:1100px) {
+  main:has(#buyer-dashboard) {
+    max-width:1560px;
+    grid-template-columns:minmax(0,1fr) !important;
+  }
+  #buyer-dashboard {
+    width:100%;
+    max-width:none;
+    display:grid;
+    grid-template-columns:220px minmax(0,1fr);
+    grid-template-areas:"heading heading" "offline offline" "tabs panel";
+    gap:18px 24px;
+  }
+  #buyer-dashboard > .dashboard-heading { grid-area:heading; }
+  #buyer-dashboard > .offline-banner { grid-area:offline; }
+  #buyer-dashboard > .dashboard-tabs {
+    grid-area:tabs;
+    position:sticky;
+    top:76px;
+    height:max-content;
+    width:220px;
+    display:flex;
+    flex-direction:column;
+    align-items:stretch;
+  }
+  #buyer-dashboard > .dashboard-tabs [role="tab"] {
+    width:100%;
+    justify-content:flex-start;
+  }
+  #buyer-panel {
+    grid-area:panel;
+    width:100%;
+  }
+  #buyer-panel.buyer-home-panel {
+    display:grid;
+    grid-template-columns:minmax(0,1.45fr) minmax(300px,.55fr);
+    grid-template-areas:"kpis kpis" "needs active" "recent active";
+    align-content:start;
+    gap:16px;
+  }
+  #buyer-panel.buyer-home-panel > .buyer-kpis { grid-area:kpis; }
+  #buyer-panel.buyer-home-panel > .needs-card { grid-area:needs; }
+  #buyer-panel.buyer-home-panel > .active-card { grid-area:active; }
+  #buyer-panel.buyer-home-panel > .recent-card { grid-area:recent; }
+  #buyer-panel.buyer-home-panel .buyer-kpis {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+  #buyer-panel.buyer-home-panel .kpi {
+    min-height:110px;
+  }
+  #buyer-panel.buyer-home-panel .buyer-order {
+    min-height:210px;
+  }
+  #buyer-panel.buyer-orders-panel .buyer-order-list {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+  #buyer-panel.buyer-catalogue-panel .catalogue-grid {
+    grid-template-columns:repeat(4,minmax(0,1fr));
+  }
+  #buyer-panel.buyer-group-panel .buyer-group-list {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+  #buyer-panel.buyer-new-panel .buyer-form-grid {
+    grid-template-columns:repeat(3,minmax(0,1fr));
+  }
+  #buyer-panel.buyer-me-panel {
+    max-width:900px;
+  }
+}
+
 .ai { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--warn-text); border-radius: 0 8px 8px 0; background: #1d2948; color: var(--text); }
 .ai ul { margin: 4px 0; padding-left: 18px; }
 .conf { padding: 2px 8px; border-radius: 999px; background: var(--neutral-bg); color: var(--neutral-text); font-size: 12px; }
