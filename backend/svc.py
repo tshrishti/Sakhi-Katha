@@ -33,7 +33,9 @@ def _dv(o):
     return {"shipments": d.get("shipments", []), "delivered": d.get("delivered", 0), "qc": d.get("qc")}
 def _dview(o):
     d, q = _dv(o), o.data["order"]["qty"]
-    return {"ordered": q, "delivered": d["delivered"], "remaining": max(q - d["delivered"], 0), "qc": d["qc"],
+    qc = d["qc"] or {"counted": 0, "owed": max(q - d["delivered"], 0), "match": False,
+                     "note": "", "by": None, "ts": None}
+    return {"ordered": q, "delivered": d["delivered"], "remaining": max(q - d["delivered"], 0), "qc": qc,
             "blocked": o.data.get("blocked"), "cancelled": o.data.get("cancelled"),
             "shipments": [{k: x.get(k) for k in ("i", "qty", "courier", "tracking", "date", "note", "received", "signoff", "ts")} | {"has_photo": bool(x.get("photo"))} for x in d["shipments"]]}
 
@@ -2372,6 +2374,8 @@ def dispatch(user, oid, courier, tracking="", date="", note=""):
     if not courier: raise Err(422, "Say how it is being sent (courier, bus, own vehicle, hand delivery)")
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "ready_for_delivery"); d = _dv(o); qc = d["qc"]
+        if not qc:
+            raise Err(409, "Complete the packed-pieces quantity check before dispatch")
         sh = {"i": len(d["shipments"]), "qty": qc["counted"], "courier": courier, "tracking": str(tracking or "")[:60], "date": str(date or "")[:30], "note": str(note)[:200], "photo": None, "received": None, "signoff": None, "ts": time.time()}
         _ndv(o, shipments=d["shipments"] + [sh]); _set(o, "dispatched"); _log(s, o, "delivery.dispatched", user, {"i": sh["i"], "qty": sh["qty"], "courier": courier, "tracking": sh["tracking"]}); s.commit()
         b = s.get(db.User, o.buyer_id)

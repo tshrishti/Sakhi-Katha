@@ -803,6 +803,9 @@ def _settled(world):
 
 def test_delivery_partial_then_closed(world):
     b, l, oid = _settled(world); qty = b.get("/api/buyer/orders").json()[0]["order"]["qty"]
+    detail = l.get(f"/api/leader/orders/{oid}")
+    assert detail.status_code == 200
+    assert detail.json()["delivery"]["qc"]["counted"] == 0
     assert l.post(f"/api/leader/orders/{oid}/dispatch", json={"courier": "bus"}).status_code == 409        # must pass the quantity check first
     assert l.post(f"/api/leader/orders/{oid}/ready", json={"counted": qty + 1}).status_code == 422          # cannot pack more than owed
     assert l.post(f"/api/leader/orders/{oid}/ready", json={"counted": qty - 10}).json()["status"] == "ready_for_delivery"

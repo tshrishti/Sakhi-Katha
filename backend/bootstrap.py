@@ -235,7 +235,10 @@ def _ensure_demo_data(s, g):
                       "specifications": "Reusable grocery bags"},
             "unclear": [], "declined": [], "disputes": [],
             "quote": 62, "due_at": now + 86400,
-            "delivery": {"shipments": [], "blocked": None},
+            "delivery": {"shipments": [], "delivered": 0, "blocked": None,
+                         "qc": {"counted": 80, "owed": 80, "match": True,
+                                "note": "Demo ready-for-dispatch quantity check",
+                                "by": None, "ts": now}},
         },
     )
     s.add(ready); s.flush()
