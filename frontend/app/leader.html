@@ -71,7 +71,7 @@ const card=o=>{const p=o.price,pl=o.plan,po=o.payout;let a='';
  ${fitCheckMarkup(o)}
  ${p?`<p class="${p.loss_making?'bad':''}">Floor Rs ${esc(p.per_unit.floor)}/pc. At the offer, women earn Rs ${esc(p.effective_hourly_at_offer)}/hr vs target Rs ${esc(p.target_hourly)}/hr (${esc(p.pay_gap_pct)}% less). Quote: Rs ${esc(o.quote)}</p>`:''}
  ${pl&&o.status==='planned'?`<table>${pl.assignments.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.stage)} x${x.units}</td><td>Rs ${esc(x.expected_pay)}</td><td>${(o.task_accepted||[]).includes(x.member)?'<span class="ok">accepted</span>':'<span class="muted">not yet accepted</span>'}</td><td class="muted">${esc(x.why)}</td></tr>`).join('')}</table>${pl.issues.length?`<p class="warn">Risk: ${pl.issues.map(esc).join('; ')}</p>`:''}${(pl.options||[]).length?`<div class="warn"><b>Not feasible as ordered. Options:</b><ul>${pl.options.map(x=>`<li>${esc(x.label)}</li>`).join('')}</ul><span class="muted">Agree one with the buyer, then re-quote or replan.</span></div>`:''}`:''}${a}${['accepted','planned','in_production'].includes(o.status)?checklist(o):''}</div>`};
-let overviewData=null, teamData=[], rateCardsData=null, catalogueData=null, forecastData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
+let overviewData=null, teamData=[], rateCardsData=null, catalogueData=null, forecastData=null, passportData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
 const healthRule='Late: due date passed. Blocked: delivery is blocked. At risk: deadline check projects a shortfall. Waiting: leader action is needed. Stale: no report for 24 hours. On track: none of these.';
 function ensureShell(){
  if($('#leader-dashboard'))return;
@@ -89,6 +89,7 @@ function ensureShell(){
    <button role="tab" data-tab="pricing" aria-controls="tab-panel">Pricing <span id="pricing-badge" class="tab-badge" hidden></span></button>
    <button role="tab" data-tab="catalogue" aria-controls="tab-panel">Catalogue</button>
    <button role="tab" data-tab="forecast" aria-controls="tab-panel">Forecast</button>
+   <button role="tab" data-tab="passport" aria-controls="tab-panel">Passport</button>
    <button role="tab" data-tab="alerts" aria-controls="tab-panel">Alerts <span id="alerts-badge" class="tab-badge" hidden></span></button>
   </nav><section id="tab-panel" role="tabpanel" tabindex="0"></section></section>`;
  if(!tabsReady){SakhiTabs.install($('#leader-dashboard'),view=>{
@@ -204,6 +205,10 @@ function renderTab(view){
   if(forecastData)renderForecast();
   else loadLeaderExtra('forecast');
  }
+ else if(tab==='passport'){
+  if(passportData)renderPassport();
+  else loadLeaderExtra('passport');
+ }
  else if(tab==='alerts'){
   if(alertsData)renderAlerts();
   else loadLeaderExtra('alerts');
@@ -216,12 +221,14 @@ function loadLeaderExtra(key){
  const requests=key==='team'?Promise.all([api('/leader/notices'),api('/leader/leaves')])
   :key==='catalogue'?api('/leader/catalogue')
   :key==='forecast'?api('/leader/demand-forecast')
+  :key==='passport'?api('/leader/passport')
   :api(key==='buyers'?'/leader/buyers':'/leader/alerts');
  Promise.resolve(requests).then(data=>{
   if(key==='team'){noticesData=data[0];leavesData=data[1];}
   else if(key==='buyers')buyersData=data;
   else if(key==='catalogue')catalogueData=data;
   else if(key==='forecast')forecastData=data;
+  else if(key==='passport')passportData=data;
   else alertsData=data;
   if(SakhiTabs.current().tab===(key==='team'?'team':key))renderTab(SakhiTabs.current());
  }).catch(error=>toast(error.message,1)).finally(()=>{extraLoading[key]=false;});
@@ -287,6 +294,27 @@ function renderPriceCalculator(){
  <label for="price-qty">Quantity</label><input id="price-qty" type="number" min="1" value="100">
  <label for="price-offer">Offer per piece</label><input id="price-offer" type="number" min="0.01" step="0.01">
  <button class="secondary" onclick="leaderPriceCheck()">Calculate</button></div><div id="price-result" aria-live="polite"></div>`;
+}
+function renderPassport(){
+ const p=passportData;
+ if(!p){ $('#tab-panel').innerHTML='<section class="card"><h2>Digital Passport</h2><p class="muted">Loading passport…</p></section>'; return; }
+ const skillText=(p.skills||[]).length?(p.skills||[]).join(', '):'Skills not recorded';
+ $('#tab-panel').innerHTML=`<section class="passport-view">
+  <section class="card passport-hero">
+   <div><p class="muted">SHG Digital Passport</p><h2>${esc(p.name)}</h2><p>${esc(p.village||'')}${p.district?` · ${esc(p.district)}`:''}</p></div>
+   <div class="passport-score"><strong>${p.score}</strong><span>/100</span><b>${esc(p.badge_label)}</b></div>
+  </section>
+  <div class="passport-kpis">
+   <article class="kpi"><strong>${p.member_count}</strong><span>Active members</span></article>
+   <article class="kpi"><strong>${p.declared_daily_capacity}</strong><span>Pieces/day capacity</span></article>
+   <article class="kpi"><strong>${p.closed_orders}</strong><span>Closed orders</span></article>
+   <article class="kpi"><strong>${p.on_time_pct==null?'—':p.on_time_pct+'%'}</strong><span>On-time deliveries</span></article>
+   <article class="kpi"><strong>${p.quality_pct==null?'—':p.quality_pct+'%'}</strong><span>Quality pass rate</span></article>
+   <article class="kpi"><strong>${p.average_rating==null?'—':p.average_rating+'/5'}</strong><span>Buyer rating</span></article>
+  </div>
+  <section class="card"><h3>Recorded skills</h3><p>${esc(skillText)}</p></section>
+  <section class="card"><h3>How the passport score is calculated</h3><ul>${(p.explanation||[]).map(x=>`<li>${esc(x)}</li>`).join('')}</ul>${p.open_disputes?`<p class="warn">${p.open_disputes} open dispute(s) reduce the score.</p>`:'<p class="ok">No open disputes recorded.</p>'}</section>
+ </section>`;
 }
 function renderForecast(){
  const data=forecastData;

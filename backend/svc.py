@@ -512,12 +512,132 @@ def leader_team(user, now=None):
         return list(member_rows.values())
 
 # ---- buyer ----
+def digital_passport(user, gid=None):
+    if user["role"] not in ("buyer", "leader", "officer"):
+        raise Err(403, "Digital passports are for buyers and group leaders")
+    if gid is None:
+        gid = user.get("group_id")
+    try:
+        gid = int(gid)
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid group")
+    with db.S() as s:
+        group = s.get(db.Group, gid)
+        if not group:
+            raise Err(404, "Group not found")
+        if user["role"] == "leader" and user["group_id"] != gid:
+            raise Err(403, "You cannot view another group's passport")
+
+        orders = list(s.scalars(select(db.Order).where(db.Order.group_id == gid)).all())
+        closed = [o for o in orders if o.status == "closed"]
+        delivered = [o for o in orders if o.status in (
+            "settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed"
+        )]
+        ratings = list(s.scalars(select(db.BuyerRating).where(db.BuyerRating.group_id == gid)).all())
+        members = list(s.scalars(select(db.User).where(
+            db.User.group_id == gid, db.User.role == "seller", db.User.active == True
+        )).all())  # noqa: E712
+        samples = list(s.scalars(select(db.QualitySample).where(
+            db.QualitySample.order_id.in_([o.id for o in delivered])
+        )).all()) if delivered else []
+
+        on_time = 0
+        on_time_known = 0
+        for order in closed:
+            due = (order.data or {}).get("due_at")
+            shipment_times = [
+                float(x.get("ts") or 0)
+                for x in ((order.data.get("delivery") or {}).get("shipments") or [])
+                if x.get("ts") is not None
+            ]
+            if due is not None and shipment_times:
+                on_time_known += 1
+                on_time += int(max(shipment_times) <= float(due))
+
+        decided = [x for x in samples if x.status == "decided" and x.decision in ("pass", "rework")]
+        passed = sum(x.decision == "pass" for x in decided)
+        quality_pct = round(passed * 100 / len(decided)) if decided else None
+        on_time_pct = round(on_time * 100 / on_time_known) if on_time_known else None
+        rating_pct = None
+        average_rating = None
+        if ratings:
+            average_rating = round(sum(r.stars for r in ratings) / len(ratings), 1)
+            rating_pct = round(average_rating * 20)
+
+        open_disputes = sum(
+            1 for o in orders
+            for d in (o.data.get("disputes") or [])
+            if d.get("open")
+        )
+        delivery_pct = round(len(closed) * 100 / max(len(delivered), 1)) if delivered else 0
+        score_parts = [
+            (delivery_pct, 25),
+            ((on_time_pct or 0), 25),
+            ((quality_pct or 0), 25),
+            ((rating_pct or 0), 25),
+        ]
+        score = round(sum(value * weight for value, weight in score_parts) / 100)
+        if open_disputes:
+            score = max(0, score - min(open_disputes * 3, 15))
+
+        if score >= 85:
+            badge, badge_label = "verified", "Verified SHG"
+        elif score >= 65:
+            badge, badge_label = "established", "Established SHG"
+        else:
+            badge, badge_label = "developing", "Growing SHG"
+
+        skills = sorted({
+            skill
+            for member in members
+            for skill in (member.skills or [])
+            if skill
+        })
+        member_pieces = sum(max(0, int(member.capacity or 0)) for member in members)
+        return {
+            "id": group.id,
+            "name": group.name,
+            "village": group.village or "",
+            "block": group.block or "",
+            "district": group.district or "",
+            "score": score,
+            "badge": badge,
+            "badge_label": badge_label,
+            "member_count": len(members),
+            "declared_daily_capacity": member_pieces,
+            "skills": skills,
+            "order_count": len(orders),
+            "delivered_orders": len(delivered),
+            "closed_orders": len(closed),
+            "on_time_pct": on_time_pct,
+            "quality_pct": quality_pct,
+            "average_rating": average_rating,
+            "rating_count": len(ratings),
+            "open_disputes": open_disputes,
+            "explanation": [
+                "25% delivery completion",
+                "25% on-time delivery",
+                "25% quality pass rate",
+                "25% buyer rating",
+            ],
+        }
+
+def leader_passport(user):
+    _leader_only(user)
+    return digital_passport(user, user["group_id"])
+
+def buyer_passport(user, group_id):
+    if user["role"] != "buyer":
+        raise Err(403, "Only buyers can view group passports")
+    return digital_passport(user, group_id)
+
 def groups():
     with db.S() as s:
         out = []
         for g in s.scalars(select(db.Group)):
             orders = list(s.scalars(select(db.Order).where(db.Order.group_id == g.id)))
             closed = [o for o in orders if o.status == "closed"]
+            delivered = [o for o in orders if o.status in ("settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed")]
             ratings = list(s.scalars(select(db.BuyerRating).where(db.BuyerRating.group_id == g.id)))
             on_time = sum(1 for o in closed if (o.data or {}).get("due_at") and
                           max((x.get("ts", 0) for x in ((o.data.get("delivery") or {}).get("shipments") or [])), default=0) <= o.data["due_at"])

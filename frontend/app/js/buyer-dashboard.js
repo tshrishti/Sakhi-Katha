@@ -242,6 +242,8 @@ function renderBuyerGroups() {
       <p>${group.orders_delivered < 3 ? 'Too few orders to rate' : `${group.orders_delivered} recorded deliveries`}</p>
       ${group.orders_delivered >= 3 ? `<p>On-time delivery: ${group.on_time_pct == null ? 'Not enough due-date data' : `${group.on_time_pct}%`}</p><p>First-pass quality: ${group.first_pass_quality_pct == null ? 'Not recorded' : `${group.first_pass_quality_pct}%`}</p><p>Average buyer rating: ${group.average_rating == null ? 'No ratings yet' : `${group.average_rating}/5`}</p>` : ''}
       ${Number(group.id) === Number(buyerData.preferred_group_id) ? '<span class="chip approved">Selected</span>' : `<button class="secondary" onclick="buyerChooseGroup(${Number(group.id)})">Choose this group</button>`}
+      <button class="secondary" onclick="buyerViewPassport(${Number(group.id)},this)">View digital passport</button>
+      <div class="buyer-passport" id="buyer-passport-${Number(group.id)}" hidden></div>
       ${group.passport_note ? `<p class="muted">${buyerSafe(group.passport_note)}</p>` : ''}
     </article>`).join('') || '<p class="muted">No groups are available.</p>'}</div>
   </section>`;
@@ -317,6 +319,25 @@ async function buyerRate(id) {
 async function buyerChooseGroup(id) {
   try { await api('/buyer/group', 'POST', {group_id:id}); await loadBuyer(); toast('Group preference saved'); }
   catch (error) { toast(error.message, 1); }
+}
+
+async function buyerViewPassport(id, button) {
+  const target = document.getElementById(`buyer-passport-${id}`);
+  if (!target) return;
+  if (!target.hidden) { target.hidden = true; button.textContent = 'View digital passport'; return; }
+  try {
+    const passport = await api(`/buyer/groups/${id}/passport`);
+    target.hidden = false;
+    target.innerHTML = `<p><b>${esc(passport.badge_label)} · ${passport.score}/100</b></p>
+      <p>${passport.member_count} active members · ${passport.declared_daily_capacity} pieces/day capacity</p>
+      <p>On-time: ${passport.on_time_pct == null ? 'Not enough data' : passport.on_time_pct+'%'}</p>
+      <p>Quality: ${passport.quality_pct == null ? 'Not enough data' : passport.quality_pct+'%'}</p>
+      <p>Buyer rating: ${passport.average_rating == null ? 'No ratings' : passport.average_rating+'/5'}</p>
+      <p class="muted">Skills: ${esc((passport.skills || []).join(', ') || 'Not recorded')}</p>`;
+    button.textContent = 'Hide digital passport';
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 async function buyerPlaceOrder() {

@@ -35,6 +35,20 @@ def test_otp_rejects_short_phone_number(world):
     assert response.status_code == 422
     assert "10-digit" in response.json()["detail"]
 
+def test_digital_passport(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    buyer_passport = b.get(f"/api/buyer/groups/{gid}/passport")
+    leader_passport = l.get("/api/leader/passport")
+    assert buyer_passport.status_code == 200
+    assert leader_passport.status_code == 200
+    assert buyer_passport.json()["id"] == gid
+    assert leader_passport.json()["member_count"] >= 1
+    assert 0 <= leader_passport.json()["score"] <= 100
+    assert leader_passport.json()["badge_label"] in (
+        "Verified SHG", "Established SHG", "Growing SHG"
+    )
+
 def test_leader_demand_forecast(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]
