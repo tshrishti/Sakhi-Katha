@@ -2,7 +2,7 @@
 import base64, hashlib, math, os, re, time
 from datetime import datetime, timezone
 from dataclasses import asdict
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_CEILING
 from sqlalchemy import func, select
 import db, engine as E, i18n, llm, notify, screening
 import defaults, ratecards
@@ -207,6 +207,119 @@ def order_health(order, now=None):
         if last_report is None or now - last_report >= stale_hours * 3600:
             return "Stale"
     return "On track"
+
+def demand_forecast(user):
+    """Explainable 30-day demand forecast using order history and active backlog."""
+    _leader_only(user)
+    now = time.time()
+    recent_start = now - 30 * 86400
+    previous_start = now - 60 * 86400
+    older_start = now - 90 * 86400
+    active_statuses = {"submitted", "quoted", "accepted", "planned", "in_production",
+                       "payout_pending", "settled", "ready_for_delivery", "dispatched",
+                       "partially_delivered"}
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"],
+            db.Order.status != "cancelled"
+        ).order_by(db.Order.created.desc())).all())
+        catalogue = list(s.scalars(select(db.CatalogueItem).where(
+            db.CatalogueItem.active == True  # noqa: E712
+        ).order_by(db.CatalogueItem.id)).all())
+
+        buckets = {}
+        labels = {}
+        observed = {}
+        for order in orders:
+            od = order.data.get("order") or {}
+            raw_key = str(od.get("product_key") or "").strip().lower()
+            label = str(od.get("product") or raw_key.replace("_", " ").title()).strip()
+            key = raw_key or defaults.detect(label) or "custom"
+            if key == "product_key":
+                key = "custom"
+            key = str(key).replace(" ", "_").lower()
+            labels.setdefault(key, label)
+            qty = max(0, int(od.get("qty") or 0))
+            created = float(order.created or 0)
+            row = buckets.setdefault(key, {
+                "recent": 0, "previous": 0, "older": 0,
+                "active": 0, "orders": 0, "revenue": D("0"),
+            })
+            row["orders"] += 1
+            observed[key] = observed.get(key, 0) + 1
+            price = D(str(order.data.get("quote") or od.get("offered_price") or 0))
+            row["revenue"] += price * D(str(qty))
+            if created >= recent_start:
+                row["recent"] += qty
+            elif created >= previous_start:
+                row["previous"] += qty
+            elif created >= older_start:
+                row["older"] += qty
+            if order.status in active_statuses:
+                row["active"] += qty
+
+        for item in catalogue:
+            key = item.key
+            buckets.setdefault(key, {"recent": 0, "previous": 0, "older": 0,
+                                     "active": 0, "orders": 0, "revenue": D("0")})
+            labels.setdefault(key, item.name)
+
+        month = datetime.now(timezone.utc).month
+        predictions = []
+        for key, row in buckets.items():
+            observed_count = row["orders"]
+            recent = row["recent"]
+            previous = row["previous"]
+            older = row["older"]
+            trend = (recent - previous) / previous if previous else (0.10 if recent else 0)
+            base = recent
+            if previous:
+                base = E.q(D(str(recent)) * (D("1") + D(str(max(-0.5, min(0.5, trend * 0.35))))))
+            elif older:
+                base = D(str(round((recent + older / 2) * 0.8)))
+
+            seasonal = D("1")
+            lower_label = labels.get(key, key).lower()
+            if month in (10, 11) and any(word in lower_label for word in ("saree", "kurta", "gift")):
+                seasonal = D("1.10")
+            elif month in (3, 4, 5) and any(word in lower_label for word in ("cotton", "shirt", "kurta")):
+                seasonal = D("1.08")
+
+            forecast = int(max(0, (base * seasonal).to_integral_value(rounding=ROUND_CEILING)))
+            forecast = max(forecast, row["active"])
+            trend_pct = int(round(trend * 100))
+            if observed_count >= 3 and recent > 0:
+                confidence = "high"
+            elif observed_count >= 1:
+                confidence = "medium"
+            else:
+                confidence = "low"
+            stock_buffer = int(round(forecast * 0.15))
+            average_price = (row["revenue"] / D(str(max(row["orders"], 1)))).quantize(D("0.01"), rounding="ROUND_HALF_UP")
+            predictions.append({
+                "key": key,
+                "name": labels.get(key, key),
+                "forecast_30d": forecast,
+                "stock_buffer": stock_buffer,
+                "current_30d": recent,
+                "previous_30d": previous,
+                "active_backlog": row["active"],
+                "trend_pct": trend_pct,
+                "confidence": confidence,
+                "observed_orders": observed_count,
+                "suggested_revenue": str(E.q(D(str(forecast)) * average_price)),
+            })
+
+    predictions.sort(key=lambda item: (-item["forecast_30d"], item["name"].lower()))
+    total_forecast = sum(item["forecast_30d"] for item in predictions)
+    return {
+        "generated_at": now,
+        "period": "next 30 days",
+        "total_forecast": total_forecast,
+        "stock_buffer_total": sum(item["stock_buffer"] for item in predictions),
+        "method": "Recent 30-day demand, prior 30-day trend, active backlog and a transparent seasonal adjustment.",
+        "products": predictions,
+    }
 
 def leader_overview(user, now=None, summary_only=False):
     """Leader-scoped overview data assembled from the same orders and ledger as WhatsApp."""

@@ -93,6 +93,8 @@ details summary { min-height: 36px; cursor: pointer; }
 .catalogue-price strong { font-size:22px; }
 
 @media (max-width:700px) {
+  .forecast-summary { grid-template-columns:1fr; }
+  .forecast-grid { grid-template-columns:1fr; }
   header {
     flex-wrap:wrap;
     min-height:64px;
@@ -118,6 +120,14 @@ details summary { min-height: 36px; cursor: pointer; }
 .payment-plan { margin-top:14px; padding-top:10px; border-top:1px solid var(--border); }
 .payment-plan h4 { margin:6px 0; }
 .payment-plan button { margin:6px 6px 0 0; }
+
+.forecast-view { display:grid; gap:16px; }
+.forecast-summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.forecast-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+.forecast-card { min-height:260px; }
+.forecast-number { display:grid; gap:2px; margin:18px 0 10px; }
+.forecast-number strong { font-size:38px; line-height:1; color:var(--accent-strong); }
+.forecast-number span { color:var(--muted); font-size:13px; }
 
 @media (min-width:1100px) {
   main { grid-template-columns:minmax(0,1fr) !important; }

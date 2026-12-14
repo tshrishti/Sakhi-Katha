@@ -35,6 +35,18 @@ def test_otp_rejects_short_phone_number(world):
     assert response.status_code == 422
     assert "10-digit" in response.json()["detail"]
 
+def test_leader_demand_forecast(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    b.post("/api/buyer/orders", json={"group_id": gid, "text": "100 cloth bags at Rs 60 each by 7 days"})
+    forecast = l.get("/api/leader/demand-forecast")
+    assert forecast.status_code == 200
+    data = forecast.json()
+    assert data["period"] == "next 30 days"
+    assert data["total_forecast"] >= 100
+    assert any(item["key"] == "cloth_bag" and item["observed_orders"] >= 1
+               for item in data["products"])
+
 def test_custom_product_and_buyer_counter_offer(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]
