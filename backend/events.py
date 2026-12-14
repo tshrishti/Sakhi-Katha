@@ -67,6 +67,8 @@ def project(event, user, order=None, actor_group=None):
     role, uid, group_id = user.get("role"), user.get("id"), user.get("group_id")
     projected_type, refresh = type_, _refresh(type_)
     payload = _value(event, "payload") or {}
+    if not isinstance(payload, dict):
+        payload = {}
     actor = _value(event, "actor") or ""
     if actor_group is None and oid is None and actor.startswith(("leader:", "seller:")):
         try:
@@ -119,16 +121,25 @@ def project(event, user, order=None, actor_group=None):
     elif role == "seller":
         if not o:
             if type_ == "notice.created":
-                relevant = int(payload.get("user_id", -1)) == uid and actor_group == group_id
+                try:
+                    relevant = int(payload.get("user_id", -1)) == uid and actor_group == group_id
+                except (TypeError, ValueError):
+                    relevant = False
                 summary = "A message from your group leader"
             elif type_ == "notice.seen":
-                relevant = int(payload.get("user_id", -1)) == uid and actor.endswith(f":{uid}")
+                try:
+                    relevant = int(payload.get("user_id", -1)) == uid and actor.endswith(f":{uid}")
+                except (TypeError, ValueError):
+                    relevant = False
                 summary = "Your message was marked as seen"
             elif type_ == "leave.requested":
                 relevant = actor.endswith(f":{uid}") and actor_group == group_id
                 summary = "Your leave request was sent"
             elif type_ == "leave.resolved":
-                relevant = int(payload.get("user_id", -1)) == uid and actor_group == group_id
+                try:
+                    relevant = int(payload.get("user_id", -1)) == uid and actor_group == group_id
+                except (TypeError, ValueError):
+                    relevant = False
                 summary = "Your leave request was reviewed"
             elif type_.startswith("ratecard."):
                 relevant = actor_group == group_id

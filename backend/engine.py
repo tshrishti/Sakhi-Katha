@@ -237,11 +237,16 @@ def payout(lines):
     return {"lines": res, "total": str(total)}
 
 def explain(l):
-    made = l["accepted"] + l.get("pending", 0)
-    s = f"{l['name']}, you made {made} {l['stage']} pieces. {l['accepted']} passed at Rs {l['rate']} each = Rs {l['paid']}."
-    if l.get("pending"):
-        s += f" {l['pending']} need rework; Rs {l['pending_amount']} is added when they pass."
-    return s + f" Total expected: Rs {l['total_expected']}. Say 'I disagree' to question any entry."
+    try:
+        accepted = int(l.get("accepted") or 0)
+        pending = int(l.get("pending") or 0)
+        made = accepted + pending
+        s = f"{l.get('name', 'Member')}, you made {made} {l.get('stage', 'work')} pieces. {accepted} passed at Rs {l.get('rate', 0)} each = Rs {l.get('paid', 0)}."
+        if pending:
+            s += f" {pending} need rework; Rs {l.get('pending_amount', 0)} is added when they pass."
+        return s + f" Total expected: Rs {l.get('total_expected', 0)}. Say 'I disagree' to question any entry."
+    except (TypeError, ValueError):
+        return "Your pay entry is incomplete. Please ask your group leader to review it."
 
 # ---------- 6. append-only hash-chained ledger ----------
 class Ledger:

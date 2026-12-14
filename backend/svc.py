@@ -166,15 +166,24 @@ def _view(s, o, user):
             "checklist": _checklist(o)}
 def _checklist(o):
     """The buyer-specification checklist. Orders made before this feature get one built from their details."""
-    items = o.data.get("checklist")
-    if not items:
-        return screening.build_checklist(o.data["order"])
-    return [
-        {"id": item.get("id") or f"c{index}",
-         "text": item.get("text") or item.get("label") or ""}
-        for index, item in enumerate(items, 1)
-    ]
-def _lines(o): return (o.data.get("payout") or {}).get("lines", [])
+    data = o.data if isinstance(o.data, dict) else {}
+    checklist = data.get("checklist")
+    if isinstance(checklist, list) and checklist:
+        return [
+            {"id": item.get("id") or f"c{index}",
+             "text": item.get("text") or item.get("label") or ""}
+            for index, item in enumerate(checklist, 1)
+            if isinstance(item, dict)
+        ]
+    order = data.get("order")
+    if isinstance(order, dict):
+        return screening.build_checklist(order)
+    return []
+def _lines(o):
+    data = o.data if isinstance(o.data, dict) else {}
+    payout = data.get("payout")
+    lines = payout.get("lines", []) if isinstance(payout, dict) else []
+    return [line for line in lines if isinstance(line, dict)] if isinstance(lines, list) else []
 def _key(x): return f"{x['member']}:{x['stage']}"
 def _lang(s, uid):
     u = s.get(db.User, uid); return (u.lang if u and u.lang else "en")
@@ -1505,57 +1514,80 @@ def tasks(user):
     with db.S() as s:
         out = []; lang = _lang(s, user["id"])
         for o in s.scalars(select(db.Order).where(db.Order.group_id == user["group_id"]).order_by(db.Order.id.desc())):
-            assignments = (o.data.get("plan") or {}).get("assignments", [])
+            data = o.data if isinstance(o.data, dict) else {}
+            assignments = (data.get("plan") or {}).get("assignments", []) if isinstance((data.get("plan") or {}), dict) else []
+            if not isinstance(assignments, list):
+                assignments = []
             stage_progress = {}
             for assignment in assignments:
-                stage = assignment["stage"]
+                if not isinstance(assignment, dict):
+                    continue
+                stage = assignment.get("stage", "work")
                 progress = stage_progress.setdefault(stage, {"name": stage, "units": 0, "done": 0})
-                progress["units"] += assignment["units"]
-                progress["done"] += min(int((o.data.get("progress") or {}).get(_key(assignment), 0)), assignment["units"])
+                units = max(0, int(assignment.get("units") or 0))
+                progress["units"] += units
+                progress_key = f"{assignment.get('member')}:{stage}"
+                progress["done"] += min(int((data.get("progress") or {}).get(progress_key, 0)) if isinstance(data.get("progress"), dict) else 0, units)
             journey = [{**stage, "pct": int(100 * stage["done"] / stage["units"]) if stage["units"] else 0}
                        for stage in stage_progress.values()]
             for x in assignments:
-                if x["member"] == user["id"]:
-                    sample = next((q for q in reversed(o.data.get("quality", []))
-                                   if q.get("member") == user["id"] and q.get("stage") == x["stage"]), None)
-                    coaching_tips = {
-                        "loose_thread": "Trim the loose thread.",
-                        "uneven_stitch": "Check the stitching and make the line even.",
-                        "puckered_seam": "Press the seam flat.",
-                        "handle_not_centred": "Check that the handle is centred.",
-                        "colour_variation": "Compare the colour in daylight.",
-                    }
-                    coaching_tip = coaching_tips.get((sample or {}).get("reason_code"), "") if sample else ""
-                    if not coaching_tip and sample:
-                        screening_items = ((sample.get("screening") or {}).get("items") or [])
-                        for item in screening_items:
-                            if isinstance(item, dict) and item.get("result") in ("possible_defect", "cannot_tell"):
-                                coaching_tip = str(item.get("note") or "")[:160]
-                                break
-                    out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), **x, "accepted": user["id"] in o.data.get("task_accepted", []), "done": min(int(o.data.get("progress", {}).get(_key(x), 0)), x["units"]),
-                                "product": (o.data.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT),
-                                "quantity": o.data["order"]["qty"], "due_at": o.data.get("due_at"),
-                                "days_left": _days_left(o), "journey": journey,
-                                "quality": ({"status": sample["status"], "status_label": i18n.status_label(sample["status"], lang),
-                                             "reason": sample.get("reason", ""), "rework": sample.get("rework", 0),
-                                             "note": sample.get("leader_note", ""), "ts": sample.get("ts"),
-                                             "coaching_tip": coaching_tip} if sample else None),
-                                "checklist": [c["text"] for c in _checklist(o)] if o.status == "in_production" else []})
+                if not isinstance(x, dict) or x.get("member") != user["id"]:
+                    continue
+                stage = x.get("stage", "work")
+                sample = next((q for q in reversed(data.get("quality", []) or [])
+                                   if isinstance(q, dict)
+                                   if q.get("member") == user["id"] and q.get("stage") == stage), None)
+                coaching_tips = {
+                    "loose_thread": "Trim the loose thread.",
+                    "uneven_stitch": "Check the stitching and make the line even.",
+                    "puckered_seam": "Press the seam flat.",
+                    "handle_not_centred": "Check that the handle is centred.",
+                    "colour_variation": "Compare the colour in daylight.",
+                }
+                coaching_tip = coaching_tips.get((sample or {}).get("reason_code"), "") if sample else ""
+                if not coaching_tip and sample:
+                    screening_items = ((sample.get("screening") or {}).get("items") or [])
+                    for item in screening_items:
+                        if isinstance(item, dict) and item.get("result") in ("possible_defect", "cannot_tell"):
+                            coaching_tip = str(item.get("note") or "")[:160]
+                            break
+                units = max(0, int(x.get("units") or 0))
+                progress = data.get("progress") if isinstance(data.get("progress"), dict) else {}
+                progress_key = f"{user['id']}:{stage}"
+                out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), **x, "accepted": user["id"] in (data.get("task_accepted") or []), "done": min(int(progress.get(progress_key, 0)), units),
+                            "product": ((data.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT) if isinstance(data.get("rate_card"), dict) else defaults.DEFAULT_PRODUCT),
+                            "quantity": (data.get("order") or {}).get("qty", units) if isinstance(data.get("order"), dict) else units,
+                            "due_at": data.get("due_at"),
+                            "days_left": _days_left(o), "journey": journey,
+                            "quality": ({"status": sample["status"], "status_label": i18n.status_label(sample["status"], lang),
+                                         "reason": sample.get("reason", ""), "rework": sample.get("rework", 0),
+                                         "note": sample.get("leader_note", ""), "ts": sample.get("ts"),
+                                         "coaching_tip": coaching_tip} if sample else None),
+                            "checklist": [c["text"] for c in _checklist(o) if isinstance(c, dict) and c.get("text")] if o.status == "in_production" else []})
         return out
 def earnings(user):
     with db.S() as s:
         out = []; lang = _lang(s, user["id"])
         for o in s.scalars(select(db.Order).where(db.Order.group_id == user["group_id"]).order_by(db.Order.id.desc())):
+            data = o.data if isinstance(o.data, dict) else {}
             for l in _lines(o):
-                if l["member"] == user["id"]:
-                    disputes = [{"open": d["open"], "reason": d["reason"], "note": d.get("note", ""),
-                                "ts": d.get("ts")} for d in o.data.get("disputes", []) if d.get("uid") == user["id"]]
-                    releases = [r for r in (o.data.get("payout_releases") or []) if r["member"] == user["id"]]
+                if l.get("member") == user["id"]:
+                    disputes = [{"open": d.get("open", False), "reason": d.get("reason", ""), "note": d.get("note", ""),
+                                "ts": d.get("ts")} for d in (data.get("disputes") or []) if isinstance(d, dict) and d.get("uid") == user["id"]]
+                    releases = [r for r in (data.get("payout_releases") or []) if isinstance(r, dict) and r.get("member") == user["id"]]
+                    approvals = data.get("approvals") if isinstance(data.get("approvals"), dict) else {}
+                    approved_members = approvals.get("members") if isinstance(approvals.get("members"), list) else []
+                    released_total = D("0")
+                    for release in releases:
+                        try:
+                            released_total += D(str(release.get("amount") or 0))
+                        except (ArithmeticError, ValueError, TypeError):
+                            continue
                     out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), "line": l, "explain": i18n.explain(l, lang),
-                                "approved_by_me": user["id"] in o.data["approvals"]["members"],
-                                "leader_approved": bool(o.data["approvals"]["leader"]),
+                                "approved_by_me": user["id"] in approved_members,
+                                "leader_approved": bool(approvals.get("leader")),
                                 "payout_releases": releases,
-                                "released_total": str(sum((D(r["amount"]) for r in releases), D("0"))),
+                                "released_total": str(released_total),
                                 "disputes": disputes})
         return out
 
@@ -1832,8 +1864,12 @@ def seller_home(user, now=None):
                             "language": profile.lang or "en", "consented": bool(profile.consent_at)},
                 "leader": [{"name": leader.name, "phone": leader.phone} for leader in leaders],
                 "pieces_this_week": pieces_this_week,
-                "pay_waiting": sum(float(entry["line"]["total_expected"]) for entry in pays
-                                   if entry["status"] == "payout_pending"),
+                "pay_waiting": sum(
+                    float(entry["line"].get("total_expected") or 0)
+                    for entry in pays
+                    if entry["status"] == "payout_pending"
+                    and isinstance(entry.get("line"), dict)
+                ),
                 "quality_coaching": quality_view["history"],
                 "quality_trend": quality_view["trend"],
                 "latest_updates": latest, "last_seq": -1 if latest_seq is None else latest_seq}

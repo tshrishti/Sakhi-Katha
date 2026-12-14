@@ -324,11 +324,16 @@ def explain(l, lang):
     """Pay slip in the member's language. Numbers come from the engine; this only phrases them."""
     if lang not in ("hi", "hing"):
         import engine as E; return E.explain(l)
-    made, st = l["accepted"] + l.get("pending", 0), stage(l["stage"], lang)
+    try:
+        accepted = int(l.get("accepted") or 0)
+        pending = int(l.get("pending") or 0)
+    except (TypeError, ValueError):
+        accepted, pending = 0, 0
+    made, st = accepted + pending, stage(str(l.get("stage") or "work"), lang)
     if lang == "hi":
-        s = f"{l['name']}, आपने {made} {st} पीस बनाए। {l['accepted']} पास हुए, Rs {l['rate']} प्रति पीस = Rs {l['paid']}।"
-        if l.get("pending"): s += f" {l['pending']} पीस दोबारा ठीक करने हैं; पास होने पर Rs {l['pending_amount']} जुड़ेंगे।"
-        return s + f" कुल अपेक्षित: Rs {l['total_expected']}। किसी भी एंट्री पर सवाल हो तो DISPUTE भेजें।"
-    s = f"{l['name']}, aapne {made} {st} pieces banaye. {l['accepted']} pass hue, Rs {l['rate']} per piece = Rs {l['paid']}."
-    if l.get("pending"): s += f" {l['pending']} pieces rework ke liye hain; pass hone par Rs {l['pending_amount']} judenge."
-    return s + f" Total expected: Rs {l['total_expected']}. Kisi bhi entry par sawaal ho to DISPUTE bhejein."
+        s = f"{l.get('name', 'सदस्य')}, आपने {made} {st} पीस बनाए। {accepted} पास हुए, Rs {l.get('rate', 0)} प्रति पीस = Rs {l.get('paid', 0)}।"
+        if pending: s += f" {pending} पीस दोबारा ठीक करने हैं; पास होने पर Rs {l.get('pending_amount', 0)} जुड़ेंगे।"
+        return s + f" कुल अपेक्षित: Rs {l.get('total_expected', 0)}। किसी भी एंट्री पर सवाल हो तो DISPUTE भेजें।"
+    s = f"{l.get('name', 'Member')}, aapne {made} {st} pieces banaye. {accepted} pass hue, Rs {l.get('rate', 0)} per piece = Rs {l.get('paid', 0)}."
+    if pending: s += f" {pending} pieces rework ke liye hain; pass hone par Rs {l.get('pending_amount', 0)} judenge."
+    return s + f" Total expected: Rs {l.get('total_expected', 0)}. Kisi bhi entry par sawaal ho to DISPUTE bhejein."

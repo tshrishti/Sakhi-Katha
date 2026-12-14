@@ -248,6 +248,8 @@ def member_quality_view(member_id, orders, sample_rows=None):
         data = data or {}
         seen = set()
         for q in data.get("quality") or []:
+            if not isinstance(q, dict):
+                continue
             if q.get("member") != member_id:
                 continue
             key = (order.id if hasattr(order, "id") else order.get("id"), q.get("stage"))

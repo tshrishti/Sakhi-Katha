@@ -4,6 +4,67 @@ import fixtures
 import svc
 
 
+def test_member_home_tolerates_partial_legacy_order_data(world):
+    member = world.login("+919000000100")
+    member_id = member.get("/api/me").json()["id"]
+    with db.S() as session:
+        user = session.get(db.User, member_id)
+        session.add(db.Order(
+            group_id=user.group_id,
+            buyer_id=2,
+            status="in_production",
+            created=1_800_000_000,
+            data={
+                "plan": {"assignments": [{"member": member_id, "stage": "cutting", "units": 5}]},
+                "progress": {},
+            },
+        ))
+        session.commit()
+
+    home = member.get("/api/seller/home")
+    assert home.status_code == 200
+    task = next(item for item in home.json()["tasks"] if item["stage"] == "cutting")
+    assert task["quantity"] == 5
+    assert task["done"] == 0
+
+
+def test_member_home_tolerates_malformed_payout_and_notice_payload(world):
+    member = world.login("+919000000100")
+    member_id = member.get("/api/me").json()["id"]
+    with db.S() as session:
+        user = session.get(db.User, member_id)
+        order = db.Order(
+            group_id=user.group_id,
+            buyer_id=2,
+            status="payout_pending",
+            created=1_800_000_000,
+            data={
+                "order": {"qty": 3, "product": "Legacy item"},
+                "plan": {"assignments": []},
+                "approvals": {"members": [], "leader": True},
+                "payout": {"lines": [{"member": member_id}]},
+            },
+        )
+        session.add(order)
+        session.flush()
+        session.add(db.LedgerEvent(
+            i=9999,
+            type="notice.created",
+            actor="leader:1",
+            order_id=None,
+            payload={"user_id": None},
+            ts=1_800_000_000,
+            prev="0" * 64,
+            hash="test",
+        ))
+        session.commit()
+
+    home = member.get("/api/seller/home")
+    assert home.status_code == 200
+    assert isinstance(home.json()["earnings"], list)
+    assert isinstance(home.json()["latest_updates"], list)
+
+
 def test_order_health_prioritizes_actionable_states():
     now = 1_800_000_000
     cases = [
