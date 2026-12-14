@@ -26,6 +26,17 @@ class User(Base):                      # role: buyer | seller (SHG member) | lea
     preferred_group_id = Column(Integer)
     last_active_at = Column(Float)
 
+class CatalogueItem(Base):
+    __tablename__ = "catalogue_items"
+    id = Column(Integer, primary_key=True)
+    key = Column(String, unique=True, nullable=False)
+    name = Column(String, nullable=False)
+    description = Column(String, nullable=False, default="")
+    unit = Column(String, nullable=False, default="piece")
+    price = Column(Float, nullable=False, default=0)
+    image_url = Column(String, nullable=False, default="")
+    active = Column(Boolean, nullable=False, default=True)
+
 class Order(Base):
     __tablename__ = "orders"
     id = Column(Integer, primary_key=True); group_id = Column(Integer, nullable=False); buyer_id = Column(Integer, nullable=False)

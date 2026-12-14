@@ -9,3 +9,18 @@
 .conf.medium { background: var(--warn-bg); color: var(--warn-text); }
 details.cl { margin-top: 10px; }
 details summary { min-height: 36px; cursor: pointer; }
+
+.buyer-catalogue { display: grid; gap: 16px; }
+.catalogue-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+.cart-summary { min-width:220px; display:grid; gap:8px; padding:14px; border:1px solid var(--border); border-radius:12px; background:var(--surface); }
+.catalogue-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; }
+.catalogue-card { overflow:hidden; }
+.catalogue-card img { width:100%; height:180px; object-fit:cover; border-radius:10px; margin-bottom:10px; }
+.catalogue-placeholder { height:180px; display:grid; place-items:center; border-radius:10px; background:var(--neutral-bg); margin-bottom:10px; }
+.catalogue-price { display:flex; align-items:baseline; gap:8px; margin:12px 0; }
+.catalogue-price strong { font-size:22px; }
+
+@media (max-width:700px) {
+  .catalogue-heading { display:grid; }
+  .cart-summary { width:100%; min-width:0; }
+}

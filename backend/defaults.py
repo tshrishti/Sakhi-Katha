@@ -15,6 +15,12 @@ TEMPLATES = {
                    {"name": "finishing", "rate": 15, "workers": 2}, {"name": "packing", "rate": 6, "workers": 1}],
         "cost": {"material": 140, "minutes": 110, "hourly": 50, "overhead_pct": 8, "margin_pct": 12},
     },
+    "cushion_cover": {
+        "label": "Embroidered cushion cover", "unit": "piece", "words": ["cushion", "cushions", "pillow", "cover", "covers"],
+        "stages": [{"name": "cutting", "rate": 6, "workers": 1}, {"name": "embroidery", "rate": 18, "workers": 2},
+                   {"name": "finishing", "rate": 5, "workers": 1}, {"name": "packing", "rate": 3, "workers": 1}],
+        "cost": {"material": 95, "minutes": 70, "hourly": 50, "overhead_pct": 8, "margin_pct": 10},
+    },
 }
 DEFAULT_PRODUCT = "cloth_bag"
 STAGES, COST = TEMPLATES[DEFAULT_PRODUCT]["stages"], TEMPLATES[DEFAULT_PRODUCT]["cost"]   # kept for old imports

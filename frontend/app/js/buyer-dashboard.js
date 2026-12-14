@@ -2,6 +2,7 @@ let buyerData = null;
 let buyerProducts = [];
 let buyerLive = null;
 let buyerTabsReady = false;
+let buyerCart = {};
 
 const buyerMoney = value => `₹${Number(value || 0).toLocaleString('en-IN')}`;
 const buyerDate = value => value ? new Date(value * 1000).toLocaleDateString('en-IN', {day:'numeric', month:'short', year:'numeric'}) : 'Not set';
@@ -15,6 +16,7 @@ function buyerShell() {
     <nav class="dashboard-tabs" role="tablist" aria-label="Buyer dashboard">
       <button role="tab" data-tab="home" aria-controls="buyer-panel">Home</button>
       <button role="tab" data-tab="orders" aria-controls="buyer-panel">Orders <span id="buyer-orders-badge" class="tab-badge" hidden></span></button>
+      <button role="tab" data-tab="catalogue" aria-controls="buyer-panel">Catalogue</button>
       <button role="tab" data-tab="new" aria-controls="buyer-panel">New order</button>
       <button role="tab" data-tab="group" aria-controls="buyer-panel">Group</button>
       <button role="tab" data-tab="me" aria-controls="buyer-panel">Me</button>
@@ -59,7 +61,7 @@ function buyerOrderCard(order) {
 function renderBuyerTab(view = SakhiTabs.current('home')) {
   if (!buyerData) return;
   const tabs = [...document.querySelectorAll('#buyer-dashboard [role="tab"]')];
-  const selected = ['home','orders','new','group','me'].includes(view.tab) ? view.tab : 'home';
+  const selected = ['home','orders','catalogue','new','group','me'].includes(view.tab) ? view.tab : 'home';
   tabs.forEach(tab => {
     const active = tab.dataset.tab === selected;
     tab.setAttribute('aria-selected', String(active));
@@ -73,6 +75,7 @@ function renderBuyerTab(view = SakhiTabs.current('home')) {
   panel.className = `buyer-panel buyer-${selected}-panel`;
   if (selected === 'home') renderBuyerHome();
   else if (selected === 'orders') renderBuyerOrders();
+  else if (selected === 'catalogue') renderBuyerCatalogue();
   else if (selected === 'new') renderBuyerNewOrder();
   else if (selected === 'group') renderBuyerGroups();
   else renderBuyerMe();
@@ -103,6 +106,84 @@ function buyerFilterOrders(status) {
     const order = buyerData.orders.find(item => String(item.id) === card.dataset.orderId);
     card.hidden = Boolean(status && order?.status !== status);
   });
+}
+
+function renderBuyerCatalogue() {
+  const products = buyerProducts.filter(product => product.active !== false);
+  const cartItems = Object.values(buyerCart);
+  const total = cartItems.reduce((sum, item) => sum + Number(item.price || 0) * Number(item.qty || 0), 0);
+  document.getElementById('buyer-panel').innerHTML = `<section class="buyer-catalogue">
+    <div class="catalogue-heading"><div><h2>SHG catalogue</h2><p class="muted">Browse products made by the group, then place the full cart.</p></div>
+      <div class="cart-summary"><b>Cart · ${cartItems.reduce((sum,item)=>sum+Number(item.qty||0),0)} pieces</b><strong>${buyerMoney(total)}</strong>
+      ${cartItems.length ? '<button onclick="buyerCheckoutCart()">Place cart order</button>' : '<button class="secondary" disabled>No items</button>'}</div></div>
+    <div class="catalogue-grid">${products.map(product => {
+      const cart = buyerCart[product.key];
+      return `<article class="card catalogue-card">
+        ${product.image ? `<img src="${esc(product.image)}" alt="${esc(product.label)}" loading="lazy">` : '<div class="catalogue-placeholder">Product photo</div>'}
+        <h3>${esc(product.label)}</h3><p class="muted">${esc(product.description || 'Made by the SHG')}</p>
+        <div class="catalogue-price"><strong>${buyerMoney(product.price)}</strong><span>per ${esc(product.unit || 'piece')}</span></div>
+        <label class="field">Quantity<input id="catalogue-qty-${esc(product.key)}" type="number" min="1" max="100000" value="${cart?.qty || 1}"></label>
+        ${cart ? `<button class="secondary" onclick="buyerRemoveFromCart('${esc(product.key)}')">Remove</button>` : `<button onclick="buyerAddToCart('${esc(product.key)}')">Add to cart</button>`}
+      </article>`;
+    }).join('')}</div>
+  </section>`;
+}
+
+function buyerAddToCart(key) {
+  const product = buyerProducts.find(item => item.key === key);
+  const qtyInput = document.getElementById(`catalogue-qty-${key}`);
+  const qty = Number(qtyInput?.value || 1);
+  if (!product || qty < 1) { toast('Enter a valid quantity.', 1); return; }
+  buyerCart[key] = {...product, qty};
+  toast(`${product.label} added to cart`);
+  renderBuyerCatalogue();
+}
+
+function buyerRemoveFromCart(key) {
+  delete buyerCart[key];
+  renderBuyerCatalogue();
+}
+
+async function buyerCheckoutCart() {
+  const items = Object.values(buyerCart);
+  if (!items.length) return;
+  const groupId = Number(document.getElementById('buyer-order-group')?.value || buyerData.preferred_group_id);
+  const groups = buyerData.groups || [];
+  const group = groups.find(item => Number(item.id) === groupId) || groups[0];
+  if (!group) { toast('Choose a group first.', 1); location.hash = '#group'; return; }
+
+  const deliveryDays = prompt('Delivery needed in how many days?', '7');
+  if (deliveryDays === null) return;
+  if (!/^\d+$/.test(deliveryDays) || Number(deliveryDays) < 1) { toast('Enter a valid delivery duration.', 1); return; }
+  const address = prompt('Delivery address:', '') || '';
+  const colour = prompt('Colour or special preference (optional):', '') || '';
+
+  try {
+    const created = [];
+    for (const item of items) {
+      const order = await api('/buyer/orders/form', 'POST', {
+        group_id:Number(group.id),
+        product:item.key,
+        qty:item.qty,
+        offered_price:item.price,
+        deadline_days:Number(deliveryDays),
+        colour,
+        delivery_address:address,
+        specifications:`Catalogue cart item: ${item.label}`,
+        reference_photo:''
+      });
+      created.push(order);
+    }
+    const text = `Hello, I want to place this cart order through Sakhi Khata:\n${items.map(item=>`• ${item.label} × ${item.qty} = ₹${Number(item.price)*Number(item.qty)}`).join('\n')}\nAddress: ${address || 'To be confirmed'}\nOrder(s): ${created.map(order=>`#${order.id}`).join(', ')}`;
+    buyerCart = {};
+    toast(`${created.length} cart order(s) sent`);
+    await loadBuyer();
+    const phone = String(group.leader_phone || '').replace(/\D/g,'');
+    if (phone) window.open(`https://wa.me/${phone.startsWith('91') ? phone : '91'+phone}?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+    else window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 function renderBuyerNewOrder() {

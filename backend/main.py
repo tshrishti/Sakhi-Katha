@@ -350,6 +350,11 @@ def l_add(b: dict, u=L): return svc.add_member(u, b.get("phone", ""), b.get("nam
 
 @app.get("/api/leader/ratecards")
 def l_rc(u=L): return svc.ratecards_list(u)
+@app.get("/api/leader/catalogue")
+def l_catalogue(u=L): return svc.leader_catalogue(u)
+@app.put("/api/leader/catalogue/{item_id}")
+def l_catalogue_update(item_id: int, b: dict, u=L):
+    return svc.leader_update_catalogue_item(u, item_id, b)
 @app.post("/api/leader/ratecards")
 def l_rc_propose(b: dict, u=L): return svc.propose_ratecard(u, str(b.get("product", "")), b.get("stages"), b.get("cost"), b.get("note", ""))
 @app.post("/api/leader/ratecards/{cid}/approve")

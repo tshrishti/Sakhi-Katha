@@ -410,6 +410,9 @@ def groups():
             passed_first = sum(sample.get("status") == "passed" for sample in first_samples.values())
             sample_count = len(first_samples)
             out.append({"id": g.id, "name": g.name, "village": g.village, "orders_delivered": len(closed),
+                        "leader_phone": next((u.phone for u in s.scalars(select(db.User).where(
+                            db.User.group_id == g.id, db.User.role == "leader", db.User.active == True
+                        ))), None),
                         "on_time_pct": round(on_time * 100 / len(closed)) if len(closed) >= 3 else None,
                         "average_rating": round(sum(r.stars for r in ratings) / len(ratings), 1) if len(closed) >= 3 and ratings else None,
                         "first_pass_quality_pct": round(passed_first * 100 / sample_count) if len(closed) >= 3 and sample_count else None,
@@ -463,8 +466,50 @@ def buyer_home(user):
 
 def buyer_products(user):
     if user["role"] != "buyer": raise Err(403, "Only buyers can view these products")
-    return [{"key": key, "label": product["label"], "unit": product["unit"]}
+    with db.S() as s:
+        items = list(s.scalars(select(db.CatalogueItem).where(
+            db.CatalogueItem.active == True  # noqa: E712
+        ).order_by(db.CatalogueItem.id)).all())
+        if items:
+            return [{"key": item.key, "label": item.name, "unit": item.unit,
+                     "description": item.description, "price": item.price,
+                     "image": item.image_url} for item in items]
+    return [{"key": key, "label": product["label"], "unit": product["unit"],
+             "description": "", "price": 0, "image": ""}
             for key, product in defaults.TEMPLATES.items()]
+
+def leader_catalogue(user):
+    _leader_only(user)
+    with db.S() as s:
+        return [{"id": item.id, "key": item.key, "name": item.name,
+                 "description": item.description, "unit": item.unit,
+                 "price": item.price, "image": item.image_url,
+                 "active": item.active}
+                for item in s.scalars(select(db.CatalogueItem).order_by(db.CatalogueItem.id)).all()]
+
+def leader_update_catalogue_item(user, item_id, data):
+    _leader_only(user)
+    try:
+        price = float(data.get("price"))
+    except (TypeError, ValueError):
+        raise Err(422, "Enter a valid catalogue price")
+    if price <= 0:
+        raise Err(422, "Catalogue price must be above zero")
+    with db.S() as s:
+        item = s.get(db.CatalogueItem, int(item_id))
+        if not item:
+            raise Err(404, "Catalogue item not found")
+        item.name = str(data.get("name", item.name)).strip()[:100] or item.name
+        item.description = str(data.get("description", item.description)).strip()[:500]
+        item.unit = str(data.get("unit", item.unit)).strip()[:30] or item.unit
+        item.price = price
+        item.image_url = str(data.get("image", item.image_url)).strip()[:500]
+        item.active = bool(data.get("active", item.active))
+        s.commit()
+        return {"id": item.id, "key": item.key, "name": item.name,
+                "description": item.description, "unit": item.unit,
+                "price": item.price, "image": item.image_url,
+                "active": item.active}
 
 def buyer_submit_order(user, group_id, details):
     if user["role"] != "buyer": raise Err(403, "Only buyers can place orders")

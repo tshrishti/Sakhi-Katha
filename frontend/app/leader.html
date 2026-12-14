@@ -68,7 +68,7 @@ const card=o=>{const p=o.price,pl=o.plan,po=o.payout;let a='';
  ${fitCheckMarkup(o)}
  ${p?`<p class="${p.loss_making?'bad':''}">Floor Rs ${esc(p.per_unit.floor)}/pc. At the offer, women earn Rs ${esc(p.effective_hourly_at_offer)}/hr vs target Rs ${esc(p.target_hourly)}/hr (${esc(p.pay_gap_pct)}% less). Quote: Rs ${esc(o.quote)}</p>`:''}
  ${pl&&o.status==='planned'?`<table>${pl.assignments.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.stage)} x${x.units}</td><td>Rs ${esc(x.expected_pay)}</td><td>${(o.task_accepted||[]).includes(x.member)?'<span class="ok">accepted</span>':'<span class="muted">not yet accepted</span>'}</td><td class="muted">${esc(x.why)}</td></tr>`).join('')}</table>${pl.issues.length?`<p class="warn">Risk: ${pl.issues.map(esc).join('; ')}</p>`:''}${(pl.options||[]).length?`<div class="warn"><b>Not feasible as ordered. Options:</b><ul>${pl.options.map(x=>`<li>${esc(x.label)}</li>`).join('')}</ul><span class="muted">Agree one with the buyer, then re-quote or replan.</span></div>`:''}`:''}${a}${['accepted','planned','in_production'].includes(o.status)?checklist(o):''}</div>`};
-let overviewData=null, teamData=[], rateCardsData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
+let overviewData=null, teamData=[], rateCardsData=null, catalogueData=null, buyersData=null, alertsData=null, leavesData=null, noticesData=null, qualityMetricsData=null, qualityMetricsLoading=false, extraLoading={}, liveClient=null, tabsReady=false, orderView='list';
 const healthRule='Late: due date passed. Blocked: delivery is blocked. At risk: deadline check projects a shortfall. Waiting: leader action is needed. Stale: no report for 24 hours. On track: none of these.';
 function ensureShell(){
  if($('#leader-dashboard'))return;
@@ -84,6 +84,7 @@ function ensureShell(){
    <button role="tab" data-tab="payouts" aria-controls="tab-panel">Payouts <span id="payouts-badge" class="tab-badge" hidden></span></button>
    <button role="tab" data-tab="buyers" aria-controls="tab-panel">Buyers <span id="buyers-badge" class="tab-badge" hidden></span></button>
    <button role="tab" data-tab="pricing" aria-controls="tab-panel">Pricing <span id="pricing-badge" class="tab-badge" hidden></span></button>
+   <button role="tab" data-tab="catalogue" aria-controls="tab-panel">Catalogue</button>
    <button role="tab" data-tab="alerts" aria-controls="tab-panel">Alerts <span id="alerts-badge" class="tab-badge" hidden></span></button>
   </nav><section id="tab-panel" role="tabpanel" tabindex="0"></section></section>`;
  if(!tabsReady){SakhiTabs.install($('#leader-dashboard'),view=>{
@@ -191,6 +192,10 @@ function renderTab(view){
   else loadLeaderExtra('buyers');
  }
  else if(tab==='pricing')renderPricing();
+ else if(tab==='catalogue'){
+  if(catalogueData)renderCatalogue();
+  else loadLeaderExtra('catalogue');
+ }
  else if(tab==='alerts'){
   if(alertsData)renderAlerts();
   else loadLeaderExtra('alerts');
@@ -201,10 +206,12 @@ function loadLeaderExtra(key){
  if(extraLoading[key])return;
  extraLoading[key]=true;
  const requests=key==='team'?Promise.all([api('/leader/notices'),api('/leader/leaves')])
+  :key==='catalogue'?api('/leader/catalogue')
   :api(key==='buyers'?'/leader/buyers':'/leader/alerts');
  Promise.resolve(requests).then(data=>{
   if(key==='team'){noticesData=data[0];leavesData=data[1];}
   else if(key==='buyers')buyersData=data;
+  else if(key==='catalogue')catalogueData=data;
   else alertsData=data;
   if(SakhiTabs.current().tab===(key==='team'?'team':key))renderTab(SakhiTabs.current());
  }).catch(error=>toast(error.message,1)).finally(()=>{extraLoading[key]=false;});
@@ -270,6 +277,30 @@ function renderPriceCalculator(){
  <label for="price-qty">Quantity</label><input id="price-qty" type="number" min="1" value="100">
  <label for="price-offer">Offer per piece</label><input id="price-offer" type="number" min="0.01" step="0.01">
  <button class="secondary" onclick="leaderPriceCheck()">Calculate</button></div><div id="price-result" aria-live="polite"></div>`;
+}
+function renderCatalogue(){
+ const items=catalogueData||[];
+ $('#tab-panel').innerHTML=`<section class="card"><h2>Buyer catalogue</h2><p class="muted">Update the product name, photograph, description and price shown to buyers.</p>
+ <div class="catalogue-grid">${items.map(item=>`<article class="card catalogue-card">
+ ${item.image?`<img src="${esc(item.image)}" alt="${esc(item.name)}">`:'<div class="catalogue-placeholder">Product photo</div>'}
+ <label class="field">Name<input id="catalogue-name-${item.id}" value="${esc(item.name)}"></label>
+ <label class="field">Price per ${esc(item.unit)}<input id="catalogue-price-${item.id}" type="number" min="0.01" step="0.01" value="${esc(item.price)}"></label>
+ <label class="field">Photo path<input id="catalogue-image-${item.id}" value="${esc(item.image)}"></label>
+ <label class="field">Description<textarea id="catalogue-description-${item.id}" maxlength="500">${esc(item.description)}</textarea></label>
+ <label class="field">Unit<input id="catalogue-unit-${item.id}" value="${esc(item.unit)}"></label>
+ <label><input id="catalogue-active-${item.id}" type="checkbox" ${item.active?'checked':''}> Visible in buyer catalogue</label>
+ <button onclick="saveCatalogueItem(${item.id})">Save</button>
+ </article>`).join('')}</div></section>`;
+}
+async function saveCatalogueItem(id){
+ try{
+ const data={name:$('#catalogue-name-'+id).value,price:$('#catalogue-price-'+id).value,
+  image:$('#catalogue-image-'+id).value,description:$('#catalogue-description-'+id).value,
+  unit:$('#catalogue-unit-'+id).value,active:$('#catalogue-active-'+id).checked};
+ await api('/leader/catalogue/'+id,'PUT',data);
+ catalogueData=await api('/leader/catalogue');
+ renderCatalogue();toast('Catalogue updated');
+ }catch(error){toast(error.message,1);}
 }
 function renderBuyers(){
  $('#tab-panel').innerHTML=`<section class="card"><h2>Buyers</h2><p class="muted">Contact details load only when you choose to reveal them. Contact access is recorded.</p>

@@ -14,6 +14,17 @@ def _ensure_demo_data(s, g):
     if os.getenv("DEMO_DATA", "0") != "1":
         return
 
+    catalogue = [
+        ("cloth_bag", "Handmade Cloth Bag", "Reusable cotton bag, handmade by the group.", "bag", 78, "/assets/cloth-bag.svg"),
+        ("kurta", "Cotton Kurta", "Comfortable printed cotton kurta in custom colours.", "piece", 245, "/assets/cotton-kurta.svg"),
+        ("cushion_cover", "Embroidered Cushion Cover", "Hand-finished cushion cover for homes and gifting.", "piece", 180, "/assets/cushion-cover.svg"),
+    ]
+    for key, name, description, unit, price, image_url in catalogue:
+        item = s.scalars(select(db.CatalogueItem).where(db.CatalogueItem.key == key)).first()
+        if not item:
+            s.add(db.CatalogueItem(key=key, name=name, description=description, unit=unit,
+                                   price=price, image_url=image_url, active=True))
+
     buyers = [
         ("+917827815488", "Sanjana", "hi"),
         ("+919876500101", "Meera Boutique", "en"),
