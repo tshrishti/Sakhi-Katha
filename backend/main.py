@@ -227,6 +227,9 @@ def b_submit_form(b: dict, u=B): return svc.buyer_submit_order(u, b.get("group_i
 def b_orders(u=B): return svc.my_orders(u)
 @app.post("/api/buyer/orders/{oid}/accept")
 def b_accept(oid: int, u=B): return svc.accept_quote(u, oid)
+@app.post("/api/buyer/orders/{oid}/payment/demo")
+def b_demo_payment(oid: int, b: dict, u=B):
+    return svc.demo_buyer_payment(u, oid, str(b.get("milestone", "")))
 
 @app.post("/api/buyer/orders/{oid}/signoff")
 def b_signoff(oid: int, b: dict, u=B):

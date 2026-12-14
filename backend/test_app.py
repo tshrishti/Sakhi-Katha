@@ -35,6 +35,41 @@ def test_otp_rejects_short_phone_number(world):
     assert response.status_code == 422
     assert "10-digit" in response.json()["detail"]
 
+def test_demo_milestone_payments_release_member_payouts(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    oid = b.post("/api/buyer/orders", json={"group_id": gid, "text": ORDER}).json()["id"]
+    l.post(f"/api/leader/orders/{oid}/quote", json={})
+    b.post(f"/api/buyer/orders/{oid}/accept")
+    l.post(f"/api/leader/orders/{oid}/plan")
+    l.post(f"/api/leader/orders/{oid}/start")
+
+    advance = b.post(f"/api/buyer/orders/{oid}/payment/demo", json={"milestone": "advance"})
+    assert advance.status_code == 200
+    milestones = advance.json()["payment_milestones"]
+    assert milestones["advance"]["status"] == "paid"
+    assert milestones["advance"]["percent"] == 25
+    assert milestones["production"]["percent"] == 25
+    assert milestones["delivery"]["percent"] == 50
+
+    plan = l.get(f"/api/leader/orders/{oid}").json()["plan"]["assignments"]
+    for assignment in plan:
+        phones = {
+            "Shobha": "+919000000100", "Lakshmi": "+919000000101",
+            "Savitha": "+919000000102", "Geetha": "+919000000103",
+            "Padma": "+919000000104", "Rukmini": "+919000000105",
+        }
+        seller = world.login(phones[assignment["name"]])
+        seller.post(f"/api/seller/orders/{oid}/done", json={
+            "n": max(1, assignment["units"] // 2),
+            "stage": assignment["stage"],
+        })
+
+    production = b.post(f"/api/buyer/orders/{oid}/payment/demo", json={"milestone": "production"})
+    assert production.status_code == 200
+    assert production.json()["payment_milestones"]["production"]["status"] == "paid"
+    assert production.json()["payout_releases"]
+
 def test_full_lifecycle_with_quorum_and_scoping(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]

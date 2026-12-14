@@ -178,6 +178,7 @@ function renderMemberEarnings() {
       <p>${entry.line.accepted} accepted × ${memberMoney(entry.line.rate)} = <b>${memberMoney(entry.line.paid)}</b></p>
       <p>${entry.line.pending} piece(s) waiting for rework approval · ${memberMoney(entry.line.pending_amount)}</p>
       <p><b>Total expected: ${memberMoney(entry.line.total_expected)}</b></p><p>${esc(entry.explain)}</p>
+      ${(entry.payout_releases||[]).length ? `<p class="ok"><b>Released automatically:</b> ${(entry.payout_releases||[]).map(release=>`${esc(release.milestone)} ₹${memberMoney(release.amount)}`).join(' · ')}</p><p><b>Total released: ${memberMoney(entry.released_total)}</b></p>` : ''}
       <div class="pay-progress" aria-label="Pay approval progress"><span class="${entry.status === 'settled' ? 'complete' : ''}">Work done</span><i></i><span class="${entry.line.pending === 0 && ['payout_pending','settled'].includes(entry.status) ? 'complete' : ''}">Quality passed</span><i></i><span class="${['payout_pending','settled'].includes(entry.status) ? 'complete' : ''}">Proposed</span><i></i><span class="${entry.status === 'settled' ? 'complete' : ''}">Group approved</span></div>
       ${entry.status === 'payout_pending' ? `<div class="row">${entry.approved_by_me ? '<span class="muted">You approved this pay.</span>' : `<button onclick="memberAction(${entry.order_id},'approve')">✓ This is correct</button>`}
         <button class="red" onclick="memberDispute(${entry.order_id})">I disagree</button></div>` : ''}

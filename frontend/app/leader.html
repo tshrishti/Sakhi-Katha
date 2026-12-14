@@ -362,6 +362,10 @@ async function showDrawer(id){
    <h3>Past orders with this group</h3>${o.buyer?.past_orders?.length?o.buyer.past_orders.map(previous=>`<p>Order #${previous.id} · ${esc(previous.product)} × ${previous.qty} · ${esc(previous.status)}</p>`).join(''):'<p class="muted">No earlier orders.</p>'}
   </section><section class="card"><h3>Buyer payment record</h3><p>Status: ${esc(o.buyer_payment?.status||'not recorded')}</p>
    ${(o.buyer_payment?.payments||[]).map(payment=>`<p>${esc(payment.status)} · ${money(payment.amount)}${payment.note?` · ${esc(payment.note)}`:''}</p>`).join('')}
+   <h4>Fair payout milestones</h4>${['advance','production','delivery'].map(key=>{
+    const m=(o.payment_milestones||{})[key];return m?`<p>${esc(m.label)} · ${money(m.amount)} · ${m.status==='paid'?'Received':'Pending'}${m.stock_reserved?` · Stock reserve ${money(m.stock_reserved)}`:''}</p>`:'';
+   }).join('')}
+   ${o.payout_releases?.length?`<h4>Automatic member releases</h4>${o.payout_releases.map(r=>`<p>${esc(r.milestone)} · Member #${r.member} · ${money(r.amount)} · ${esc(r.status)} · ${esc(r.reference||'')}</p>`).join('')}`:'<p class="muted">No automatic member payouts released yet.</p>'}
    <div class="row"><label for="pay-status-${Number(id)}">Status</label><select id="pay-status-${Number(id)}"><option value="unpaid">Unpaid</option><option value="advance">Advance</option><option value="paid">Paid</option></select>
    <label for="pay-amount-${Number(id)}">Amount</label><input id="pay-amount-${Number(id)}" type="number" min="0" step="0.01">
    <input id="pay-note-${Number(id)}" maxlength="250" placeholder="Note"><button onclick="recordBuyerPayment(${Number(id)})">Save payment record</button></div>

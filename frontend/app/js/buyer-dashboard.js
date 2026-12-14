@@ -40,6 +40,21 @@ function buyerOrderCard(order) {
   const shipments = order.delivery?.shipments || [];
   const lastShipment = shipments[shipments.length - 1];
   const cancellable = ['submitted','quoted','accepted','planned'].includes(order.status);
+  const milestones = order.payment_milestones || {};
+  const paymentMarkup = `<section class="payment-plan"><h4>Fair payment plan</h4>
+    ${['advance','production','delivery'].map(key=>{
+      const milestone=milestones[key];
+      if(!milestone)return '';
+      return `<p><b>${buyerSafe(milestone.label)}</b> · ${buyerMoney(milestone.amount)} · ${milestone.status==='paid'?'<span class="ok">Received</span>':'<span class="muted">Pending</span>'}${milestone.status==='paid'?` · Demo receipt ${esc(milestone.demo_reference||'')}`:''}</p>`;
+    }).join('')}
+    ${['advance','production','delivery'].map(key=>{
+      const milestone=milestones[key];
+      if(!milestone||milestone.status==='paid')return '';
+      if(key==='production' && Number(order.progress_pct||0)<50)return '';
+      if(key==='delivery' && !['closed','partially_delivered'].includes(order.status))return '';
+      return `<button class="secondary" onclick="buyerDemoPayment(${order.id},'${key}')">Pay ${esc(milestone.percent)}% demo</button>`;
+    }).join('')}
+  </section>`;
   return `<article class="card buyer-order" data-order-id="${order.id}">
     <div class="dashboard-heading"><div><h3>Order #${order.id} · ${buyerSafe(order.order.product || 'Order')}</h3>
       <p>${Number(order.order.qty)} pieces · ${buyerSafe(order.group)}</p></div>${chip(order.status, order.status_label)}</div>
@@ -49,6 +64,7 @@ function buyerOrderCard(order) {
     ${order.quote ? `<p>Your quote: ${buyerMoney(order.quote)} per piece</p>` : ''}
     ${order.buyer_payment?.status && order.buyer_payment.status !== 'not_recorded' ? `<p>Payment record: ${buyerSafe(order.buyer_payment.status)} · ${buyerMoney(order.buyer_payment.amount)}${order.buyer_payment.note ? ` · ${buyerSafe(order.buyer_payment.note)}` : ''}</p>` : ''}
     ${order.status === 'quoted' ? `<button onclick="buyerAccept(${order.id})">✓ Accept quote</button>` : ''}
+    ${paymentMarkup}
     ${lastShipment && order.status === 'dispatched' ? `<button onclick="buyerSignoff(${order.id},${Number(lastShipment.qty)})">Confirm delivery</button>` : ''}
     ${cancellable ? `<button class="red" onclick="buyerCancel(${order.id})">Cancel before work starts</button>` : ''}
     ${order.status === 'blocked' ? `<p class="warn">On hold${order.delivery?.blocked?.reason ? `: ${buyerSafe(order.delivery.blocked.reason)}` : ''}</p>` : ''}
@@ -234,6 +250,16 @@ function renderBuyerMe() {
 async function buyerAccept(id) {
   try { await api(`/buyer/orders/${id}/accept`, 'POST'); toast('Quote accepted'); await loadBuyer(); }
   catch (error) { toast(error.message, 1); }
+}
+
+async function buyerDemoPayment(id, milestone) {
+  try {
+    await api(`/buyer/orders/${id}/payment/demo`, 'POST', {milestone});
+    toast(`Demo ${milestone} payment received`);
+    await loadBuyer();
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 async function buyerCancel(id) {

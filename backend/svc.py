@@ -117,7 +117,9 @@ def _remove_action(s, user, kind, oid):
 def _view(s, o, user):
     d = o.data
     lang = _lang(s, user["id"])
-    v = {"id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), "order": d["order"], "unclear": d.get("unclear", []), "quote": d.get("quote"), "product": (d.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT), "delivery": _dview(o), "due_at": o.data.get("due_at"), "days_left": _days_left(o), "task_accepted": o.data.get("task_accepted", [])}
+    v = {"id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), "order": d["order"], "unclear": d.get("unclear", []), "quote": d.get("quote"), "product": (d.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT), "delivery": _dview(o), "due_at": o.data.get("due_at"), "days_left": _days_left(o), "task_accepted": o.data.get("task_accepted", []) ,
+         "payment_milestones": d.get("payment_milestones", {}),
+         "payout_releases": d.get("payout_releases", [])}
     pg = _progress(o)
     if user["role"] == "buyer":                         # buyers never see cost, plan, members or pay: only how far along the work is
         g = s.get(db.Group, o.group_id)
@@ -614,6 +616,123 @@ def my_orders(user):
     with db.S() as s:
         q = select(db.Order).where(db.Order.buyer_id == user["id"] if user["role"] == "buyer" else db.Order.group_id == user["group_id"])
         return [_view(s, o, user) for o in s.scalars(q.order_by(db.Order.id.desc()))]
+
+def _order_total(o):
+    price = o.data.get("quote") or o.data["order"].get("offered_price") or 0
+    return D(str(price)) * D(str(o.data["order"]["qty"]))
+
+def _member_work_total(o):
+    assignments = (o.data.get("plan") or {}).get("assignments") or []
+    return sum(
+        (D(str(x.get("expected_pay"))) if x.get("expected_pay") is not None else
+         D(str(x.get("rate") or 0)) * D(str(x.get("units") or 0)))
+        for x in assignments
+    )
+
+def _payment_milestones(o):
+    total = _order_total(o)
+    member_total = _member_work_total(o)
+    if not member_total:
+        member_total = D("0")
+    return {
+        "advance": {"percent": 25, "amount": str(E.q(total * D("0.25"))),
+                    "member_amount": str(E.q(member_total * D("0.25"))), "label": "Start / 25%"},
+        "production": {"percent": 25, "amount": str(E.q(total * D("0.25"))),
+                       "member_amount": str(E.q(member_total * D("0.25"))), "label": "Production / 25%"},
+        "delivery": {"percent": 50, "amount": str(E.q(total * D("0.50"))),
+                     "member_amount": str(E.q(member_total * D("0.50"))), "label": "Delivery / 50%"},
+    }
+
+def _release_member_milestone(s, o, milestone):
+    existing = o.data.get("payout_releases") or []
+    if any(r.get("milestone") == milestone for r in existing):
+        return
+    plan = o.data.get("plan") or {}
+    assignments = plan.get("assignments") or []
+    if not assignments:
+        return
+    work_total = sum(D(str(x.get("expected_pay") or 0)) for x in assignments)
+    if not work_total:
+        work_total = sum(D(str(x.get("rate") or 0)) * D(str(x.get("units") or 0)) for x in assignments)
+    percent = {"advance": D("0.25"), "production": D("0.25"), "delivery": D("0.50")}[milestone]
+    releases = list(existing)
+    totals = {}
+    for assignment in assignments:
+        member_id = int(assignment["member"])
+        member_work = D(str(assignment.get("expected_pay") or 0))
+        if not member_work:
+            member_work = D(str(assignment.get("rate") or 0)) * D(str(assignment.get("units") or 0))
+        totals[member_id] = totals.get(member_id, D("0")) + member_work
+    rows = []
+    remaining = E.q(work_total * percent)
+    ids = list(totals)
+    for index, member_id in enumerate(ids):
+        if index == len(ids) - 1:
+            amount = remaining
+        else:
+            amount = E.q(totals[member_id] / work_total * work_total * percent)
+            remaining -= amount
+        amount = E.q(amount)
+        row = {"milestone": milestone, "member": member_id,
+               "amount": str(amount), "status": "released",
+               "provider": "demo", "reference": f"demo-{o.id}-{milestone}-{member_id}",
+               "released_at": time.time()}
+        releases.append(row)
+        rows.append(row)
+        member = s.get(db.User, member_id)
+        if member:
+            notify.send(member.phone, f"Order #{o.id}: ₹{amount} {milestone} payout released to you in the demo payment ledger.")
+    _set(o, payout_releases=releases)
+    LED.append("payout.milestone_released", {"milestone": milestone, "releases": rows},
+               "system:fair-payout", o.id, s=s)
+
+def _ensure_payment_milestones(s, o):
+    milestones = dict(o.data.get("payment_milestones") or {})
+    plan = _payment_milestones(o)
+    for key, spec in plan.items():
+        row = dict(milestones.get(key) or {})
+        milestones[key] = {**spec, **{k:v for k,v in row.items() if k in ("status","paid_at","demo_reference","stock_reserved")}}
+    _set(o, payment_milestones=milestones)
+    return milestones
+
+def demo_buyer_payment(user, oid, milestone):
+    if user["role"] != "buyer":
+        raise Err(403, "Only the buyer can make a demo payment")
+    if milestone not in ("advance","production","delivery"):
+        raise Err(422, "Choose advance, production or delivery")
+    with db.S() as s:
+        o = _order(s, oid, user)
+        milestones = _ensure_payment_milestones(s, o)
+        if milestone == "production":
+            progress = _progress(o)["pct"]
+            if progress < 50:
+                raise Err(409, "The 25% production payment unlocks at 50% work progress")
+            if milestones["advance"].get("status") != "paid":
+                raise Err(409, "Pay the 25% advance first")
+        if milestone == "delivery" and o.status not in ("closed","partially_delivered"):
+            raise Err(409, "The 50% final payment unlocks after delivery sign-off")
+        if milestones[milestone].get("status") == "paid":
+            return _view(s, o, user)
+        amount = D(milestones[milestone]["amount"])
+        milestones[milestone]["status"] = "paid"
+        milestones[milestone]["paid_at"] = time.time()
+        milestones[milestone]["demo_reference"] = f"DEMO-{o.id}-{milestone.upper()}-{int(time.time())}"
+        material = D(str(_card(o)["cost"]["material"])) * D(str(o.data["order"]["qty"]))
+        percent = D(str(milestones[milestone]["percent"])) / D("100")
+        milestones[milestone]["stock_reserved"] = str(E.q(min(material * percent, amount)))
+        _set(o, payment_milestones=milestones)
+        s.add(db.BuyerPayment(order_id=o.id, status={"advance":"advance","production":"advance","delivery":"paid"}[milestone],
+                              amount=float(amount), paid_at=time.time(),
+                              note=f"Demo milestone: {milestones[milestone]['label']}", actor_id=user["id"]))
+        _release_member_milestone(s, o, milestone)
+        _log(s, o, "payment.demo_received", user, {
+            "milestone": milestone, "amount": str(amount),
+            "member_amount": milestones[milestone]["member_amount"],
+            "stock_reserved": milestones[milestone]["stock_reserved"],
+        })
+        s.commit()
+        return _view(s, o, user)
+
 def accept_quote(user, oid):
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "quoted")
@@ -808,9 +927,12 @@ def earnings(user):
                 if l["member"] == user["id"]:
                     disputes = [{"open": d["open"], "reason": d["reason"], "note": d.get("note", ""),
                                 "ts": d.get("ts")} for d in o.data.get("disputes", []) if d.get("uid") == user["id"]]
+                    releases = [r for r in (o.data.get("payout_releases") or []) if r["member"] == user["id"]]
                     out.append({"order_id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), "line": l, "explain": i18n.explain(l, lang),
                                 "approved_by_me": user["id"] in o.data["approvals"]["members"],
                                 "leader_approved": bool(o.data["approvals"]["leader"]),
+                                "payout_releases": releases,
+                                "released_total": str(sum((D(r["amount"]) for r in releases), D("0"))),
                                 "disputes": disputes})
         return out
 
