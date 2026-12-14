@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Sign in - Sakhi Khata</title>
-  <link rel="stylesheet" href="style.css?v=phase3b">
-  <link rel="stylesheet" href="/css/login.css?v=loom-3">
+  <link rel="stylesheet" href="style.css?v=officer-admin-2">
+  <link rel="stylesheet" href="/css/login.css?v=officer-admin-1">
 </head>
 <body>
   <main class="login-layout">
@@ -38,6 +38,15 @@
         </label>
         <button type="submit">Continue to my dashboard</button>
       </form>
+      <form id="officer-form" hidden>
+        <label class="field" for="officer-username">Username
+          <input id="officer-username" name="username" placeholder="Enter username" autocomplete="username" required>
+        </label>
+        <label class="field" for="officer-password">Password
+          <input id="officer-password" name="password" type="password" placeholder="Enter password" autocomplete="current-password" required>
+        </label>
+        <button type="submit">Open mission officer dashboard</button>
+      </form>
       <p id="login-message" class="login-help" role="status" aria-live="polite"></p>
       <p id="dev" class="login-help"></p>
       <p class="login-help">Your role is matched to your account after sign-in. This page uses live account data.</p>
@@ -45,13 +54,21 @@
     </section>
   </main>
   <div id="toast" role="status"></div>
-  <script src="common.js?v=phase3"></script>
+  <script src="common.js?v=officer-admin-1"></script>
   <script>
     const portals = {seller: 'SHG Member', leader: 'Group Leader', buyer: 'Buyer', officer: 'Mission Officer'};
-    const selectedPortal = portals[new URLSearchParams(location.search).get('portal')];
+    const portalKey = new URLSearchParams(location.search).get('portal');
+    const selectedPortal = portals[portalKey];
     if (selectedPortal) {
       $('#portal-note').hidden = false;
       $('#portal-note').textContent = 'Selected portal: ' + selectedPortal + '. Your verified account role determines which dashboard opens.';
+    }
+    if (portalKey === 'officer') {
+      $('#request-form').setAttribute('hidden', '');
+      $('#verify-form').setAttribute('hidden', '');
+      $('#officer-form').removeAttribute('hidden');
+      document.querySelector('.login-card > .muted').textContent = 'Sign in to the mission officer dashboard with your admin credentials.';
+      $('#officer-username').focus();
     }
 
     $('#request-form').onsubmit = async event => {
@@ -70,6 +87,18 @@
       event.preventDefault();
       try {
         const result = await api('/auth/verify', 'POST', {phone: $('#ph').value, code: $('#code').value});
+        location.href = result.home;
+      } catch (error) {
+        toast(error.message, 1);
+      }
+    };
+    $('#officer-form').onsubmit = async event => {
+      event.preventDefault();
+      try {
+        const result = await api('/auth/officer-login', 'POST', {
+          username: $('#officer-username').value,
+          password: $('#officer-password').value
+        });
         location.href = result.home;
       } catch (error) {
         toast(error.message, 1);

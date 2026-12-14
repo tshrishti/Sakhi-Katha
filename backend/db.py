@@ -178,6 +178,9 @@ class MemberConcern(Base):
     id = Column(Integer, primary_key=True); group_id = Column(Integer, nullable=False)
     user_id = Column(Integer, nullable=False); message = Column(String, nullable=False)
     created = Column(Float, nullable=False)
+    status = Column(String, nullable=False, default="open")
+    resolution_note = Column(String)
+    resolved_at = Column(Float)
 
 class QualityImage(Base):
     __tablename__ = "quality_images"
@@ -268,3 +271,11 @@ def ensure_columns():
     join_request_columns = {c["name"] for c in inspect(engine).get_columns("join_requests")}
     if "consent_at" not in join_request_columns:
         with engine.begin() as c: c.execute(text("ALTER TABLE join_requests ADD COLUMN consent_at FLOAT"))
+    if inspect(engine).has_table("member_concerns"):
+        concern_columns = {c["name"] for c in inspect(engine).get_columns("member_concerns")}
+        if "status" not in concern_columns:
+            with engine.begin() as c: c.execute(text("ALTER TABLE member_concerns ADD COLUMN status VARCHAR DEFAULT 'open'"))
+        if "resolution_note" not in concern_columns:
+            with engine.begin() as c: c.execute(text("ALTER TABLE member_concerns ADD COLUMN resolution_note VARCHAR"))
+        if "resolved_at" not in concern_columns:
+            with engine.begin() as c: c.execute(text("ALTER TABLE member_concerns ADD COLUMN resolved_at FLOAT"))

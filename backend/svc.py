@@ -2,7 +2,7 @@
 import base64, hashlib, logging, math, os, re, time
 from datetime import datetime, timezone
 from dataclasses import asdict
-from decimal import Decimal as D
+from decimal import Decimal as D, ROUND_CEILING
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 import db, engine as E, i18n, llm, notify, screening
@@ -36,7 +36,9 @@ def _dv(o):
     return {"shipments": d.get("shipments", []), "delivered": d.get("delivered", 0), "qc": d.get("qc")}
 def _dview(o):
     d, q = _dv(o), o.data["order"]["qty"]
-    return {"ordered": q, "delivered": d["delivered"], "remaining": max(q - d["delivered"], 0), "qc": d["qc"],
+    qc = d["qc"] or {"counted": 0, "owed": max(q - d["delivered"], 0), "match": False,
+                     "note": "", "by": None, "ts": None}
+    return {"ordered": q, "delivered": d["delivered"], "remaining": max(q - d["delivered"], 0), "qc": qc,
             "blocked": o.data.get("blocked"), "cancelled": o.data.get("cancelled"),
             "shipments": [{k: x.get(k) for k in ("i", "qty", "courier", "tracking", "date", "note", "received", "signoff", "ts")} | {"has_photo": bool(x.get("photo"))} for x in d["shipments"]]}
 
@@ -235,6 +237,119 @@ def order_health(order, now=None):
             return "Stale"
     return "On track"
 
+def demand_forecast(user):
+    """Explainable 30-day demand forecast using order history and active backlog."""
+    _leader_only(user)
+    now = time.time()
+    recent_start = now - 30 * 86400
+    previous_start = now - 60 * 86400
+    older_start = now - 90 * 86400
+    active_statuses = {"submitted", "quoted", "accepted", "planned", "in_production",
+                       "payout_pending", "settled", "ready_for_delivery", "dispatched",
+                       "partially_delivered"}
+    with db.S() as s:
+        orders = list(s.scalars(select(db.Order).where(
+            db.Order.group_id == user["group_id"],
+            db.Order.status != "cancelled"
+        ).order_by(db.Order.created.desc())).all())
+        catalogue = list(s.scalars(select(db.CatalogueItem).where(
+            db.CatalogueItem.active == True  # noqa: E712
+        ).order_by(db.CatalogueItem.id)).all())
+
+        buckets = {}
+        labels = {}
+        observed = {}
+        for order in orders:
+            od = order.data.get("order") or {}
+            raw_key = str(od.get("product_key") or "").strip().lower()
+            label = str(od.get("product") or raw_key.replace("_", " ").title()).strip()
+            key = raw_key or defaults.detect(label) or "custom"
+            if key == "product_key":
+                key = "custom"
+            key = str(key).replace(" ", "_").lower()
+            labels.setdefault(key, label)
+            qty = max(0, int(od.get("qty") or 0))
+            created = float(order.created or 0)
+            row = buckets.setdefault(key, {
+                "recent": 0, "previous": 0, "older": 0,
+                "active": 0, "orders": 0, "revenue": D("0"),
+            })
+            row["orders"] += 1
+            observed[key] = observed.get(key, 0) + 1
+            price = D(str(order.data.get("quote") or od.get("offered_price") or 0))
+            row["revenue"] += price * D(str(qty))
+            if created >= recent_start:
+                row["recent"] += qty
+            elif created >= previous_start:
+                row["previous"] += qty
+            elif created >= older_start:
+                row["older"] += qty
+            if order.status in active_statuses:
+                row["active"] += qty
+
+        for item in catalogue:
+            key = item.key
+            buckets.setdefault(key, {"recent": 0, "previous": 0, "older": 0,
+                                     "active": 0, "orders": 0, "revenue": D("0")})
+            labels.setdefault(key, item.name)
+
+        month = datetime.now(timezone.utc).month
+        predictions = []
+        for key, row in buckets.items():
+            observed_count = row["orders"]
+            recent = row["recent"]
+            previous = row["previous"]
+            older = row["older"]
+            trend = (recent - previous) / previous if previous else (0.10 if recent else 0)
+            base = recent
+            if previous:
+                base = E.q(D(str(recent)) * (D("1") + D(str(max(-0.5, min(0.5, trend * 0.35))))))
+            elif older:
+                base = D(str(round((recent + older / 2) * 0.8)))
+
+            seasonal = D("1")
+            lower_label = labels.get(key, key).lower()
+            if month in (10, 11) and any(word in lower_label for word in ("saree", "kurta", "gift")):
+                seasonal = D("1.10")
+            elif month in (3, 4, 5) and any(word in lower_label for word in ("cotton", "shirt", "kurta")):
+                seasonal = D("1.08")
+
+            forecast = int(max(0, (base * seasonal).to_integral_value(rounding=ROUND_CEILING)))
+            forecast = max(forecast, row["active"])
+            trend_pct = int(round(trend * 100))
+            if observed_count >= 3 and recent > 0:
+                confidence = "high"
+            elif observed_count >= 1:
+                confidence = "medium"
+            else:
+                confidence = "low"
+            stock_buffer = int(round(forecast * 0.15))
+            average_price = (row["revenue"] / D(str(max(row["orders"], 1)))).quantize(D("0.01"), rounding="ROUND_HALF_UP")
+            predictions.append({
+                "key": key,
+                "name": labels.get(key, key),
+                "forecast_30d": forecast,
+                "stock_buffer": stock_buffer,
+                "current_30d": recent,
+                "previous_30d": previous,
+                "active_backlog": row["active"],
+                "trend_pct": trend_pct,
+                "confidence": confidence,
+                "observed_orders": observed_count,
+                "suggested_revenue": str(E.q(D(str(forecast)) * average_price)),
+            })
+
+    predictions.sort(key=lambda item: (-item["forecast_30d"], item["name"].lower()))
+    total_forecast = sum(item["forecast_30d"] for item in predictions)
+    return {
+        "generated_at": now,
+        "period": "next 30 days",
+        "total_forecast": total_forecast,
+        "stock_buffer_total": sum(item["stock_buffer"] for item in predictions),
+        "method": "Recent 30-day demand, prior 30-day trend, active backlog and a transparent seasonal adjustment.",
+        "products": predictions,
+    }
+
 def leader_overview(user, now=None, summary_only=False):
     """Leader-scoped overview data assembled from the same orders and ledger as WhatsApp."""
     _leader_only(user)
@@ -424,12 +539,132 @@ def leader_team(user, now=None):
         return list(member_rows.values())
 
 # ---- buyer ----
+def digital_passport(user, gid=None):
+    if user["role"] not in ("buyer", "leader", "officer"):
+        raise Err(403, "Digital passports are for buyers and group leaders")
+    if gid is None:
+        gid = user.get("group_id")
+    try:
+        gid = int(gid)
+    except (TypeError, ValueError):
+        raise Err(422, "Choose a valid group")
+    with db.S() as s:
+        group = s.get(db.Group, gid)
+        if not group:
+            raise Err(404, "Group not found")
+        if user["role"] == "leader" and user["group_id"] != gid:
+            raise Err(403, "You cannot view another group's passport")
+
+        orders = list(s.scalars(select(db.Order).where(db.Order.group_id == gid)).all())
+        closed = [o for o in orders if o.status == "closed"]
+        delivered = [o for o in orders if o.status in (
+            "settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed"
+        )]
+        ratings = list(s.scalars(select(db.BuyerRating).where(db.BuyerRating.group_id == gid)).all())
+        members = list(s.scalars(select(db.User).where(
+            db.User.group_id == gid, db.User.role == "seller", db.User.active == True
+        )).all())  # noqa: E712
+        samples = list(s.scalars(select(db.QualitySample).where(
+            db.QualitySample.order_id.in_([o.id for o in delivered])
+        )).all()) if delivered else []
+
+        on_time = 0
+        on_time_known = 0
+        for order in closed:
+            due = (order.data or {}).get("due_at")
+            shipment_times = [
+                float(x.get("ts") or 0)
+                for x in ((order.data.get("delivery") or {}).get("shipments") or [])
+                if x.get("ts") is not None
+            ]
+            if due is not None and shipment_times:
+                on_time_known += 1
+                on_time += int(max(shipment_times) <= float(due))
+
+        decided = [x for x in samples if x.status == "decided" and x.decision in ("pass", "rework")]
+        passed = sum(x.decision == "pass" for x in decided)
+        quality_pct = round(passed * 100 / len(decided)) if decided else None
+        on_time_pct = round(on_time * 100 / on_time_known) if on_time_known else None
+        rating_pct = None
+        average_rating = None
+        if ratings:
+            average_rating = round(sum(r.stars for r in ratings) / len(ratings), 1)
+            rating_pct = round(average_rating * 20)
+
+        open_disputes = sum(
+            1 for o in orders
+            for d in (o.data.get("disputes") or [])
+            if d.get("open")
+        )
+        delivery_pct = round(len(closed) * 100 / max(len(delivered), 1)) if delivered else 0
+        score_parts = [
+            (delivery_pct, 25),
+            ((on_time_pct or 0), 25),
+            ((quality_pct or 0), 25),
+            ((rating_pct or 0), 25),
+        ]
+        score = round(sum(value * weight for value, weight in score_parts) / 100)
+        if open_disputes:
+            score = max(0, score - min(open_disputes * 3, 15))
+
+        if score >= 85:
+            badge, badge_label = "verified", "Verified SHG"
+        elif score >= 65:
+            badge, badge_label = "established", "Established SHG"
+        else:
+            badge, badge_label = "developing", "Growing SHG"
+
+        skills = sorted({
+            skill
+            for member in members
+            for skill in (member.skills or [])
+            if skill
+        })
+        member_pieces = sum(max(0, int(member.capacity or 0)) for member in members)
+        return {
+            "id": group.id,
+            "name": group.name,
+            "village": group.village or "",
+            "block": group.block or "",
+            "district": group.district or "",
+            "score": score,
+            "badge": badge,
+            "badge_label": badge_label,
+            "member_count": len(members),
+            "declared_daily_capacity": member_pieces,
+            "skills": skills,
+            "order_count": len(orders),
+            "delivered_orders": len(delivered),
+            "closed_orders": len(closed),
+            "on_time_pct": on_time_pct,
+            "quality_pct": quality_pct,
+            "average_rating": average_rating,
+            "rating_count": len(ratings),
+            "open_disputes": open_disputes,
+            "explanation": [
+                "25% delivery completion",
+                "25% on-time delivery",
+                "25% quality pass rate",
+                "25% buyer rating",
+            ],
+        }
+
+def leader_passport(user):
+    _leader_only(user)
+    return digital_passport(user, user["group_id"])
+
+def buyer_passport(user, group_id):
+    if user["role"] != "buyer":
+        raise Err(403, "Only buyers can view group passports")
+    return digital_passport(user, group_id)
+
 def groups():
     with db.S() as s:
         out = []
         for g in s.scalars(select(db.Group)):
             orders = list(s.scalars(select(db.Order).where(db.Order.group_id == g.id)))
             closed = [o for o in orders if o.status == "closed"]
+            delivered = [o for o in orders if o.status in ("settled", "ready_for_delivery", "dispatched", "partially_delivered", "closed")]
             ratings = list(s.scalars(select(db.BuyerRating).where(db.BuyerRating.group_id == g.id)))
             on_time = sum(1 for o in closed if (o.data or {}).get("due_at") and
                           max((x.get("ts", 0) for x in ((o.data.get("delivery") or {}).get("shipments") or [])), default=0) <= o.data["due_at"])
@@ -2714,8 +2949,106 @@ def officer_member_concerns(user):
                          .join(db.Group, db.Group.id == db.MemberConcern.group_id)
                          .order_by(db.MemberConcern.created.desc()).limit(100)).all()
         return [{"id": concern.id, "member": member.name, "group": group.name,
-                 "message": concern.message, "created": concern.created}
+                 "message": concern.message, "created": concern.created,
+                 "status": getattr(concern, "status", "open") or "open",
+                 "resolution_note": getattr(concern, "resolution_note", None),
+                 "resolved_at": getattr(concern, "resolved_at", None)}
                 for concern, member, group in rows]
+
+def officer_resolve_concern(user, concern_id, status="resolved", note=""):
+    if user["role"] != "officer":
+        raise Err(403, "Only mission officers can resolve member concerns")
+    if status not in ("resolved", "open"):
+        raise Err(422, "Concern status must be open or resolved")
+    with db.S() as s:
+        concern = s.get(db.MemberConcern, int(concern_id))
+        if not concern:
+            raise Err(404, "Concern not found")
+        concern.status = status
+        concern.resolution_note = str(note or "").strip()[:500] or None
+        concern.resolved_at = time.time() if status == "resolved" else None
+        LED.append("officer.concern_resolved" if status == "resolved" else "officer.concern_reopened",
+                   {"concern_id": concern.id, "status": status},
+                   f"officer:{user['id']}", s=s)
+        s.commit()
+        return {"ok": True, "id": concern.id, "status": concern.status}
+
+def officer_dashboard(user):
+    if user["role"] != "officer":
+        raise Err(403, "Only mission officers can view this dashboard")
+    summary = officer_summary()
+    visible = [row for row in summary if isinstance(row.get("orders"), int)]
+    concerns = officer_member_concerns(user)
+    with db.S() as s:
+        total_members = s.scalar(select(func.count(db.User.id)).where(
+            db.User.role == "seller", db.User.active == True
+        )) or 0
+        active_members = s.scalar(select(func.count(db.User.id)).where(
+            db.User.role == "seller", db.User.active == True,
+            db.User.last_active_at.is_not(None)
+        )) or 0
+        payment_rows = list(s.scalars(select(db.BuyerPayment)).all())
+        demo_payment_total = round(sum(float(p.amount or 0) for p in payment_rows), 2)
+        recent = list(s.scalars(select(db.LedgerEvent).order_by(
+            db.LedgerEvent.i.desc()
+        ).limit(16)).all())
+
+    def sum_field(field):
+        return sum(int(row.get(field) or 0) for row in visible)
+
+    open_concerns = sum(1 for c in concerns if c["status"] == "open")
+    rework_samples = sum(int(row.get("quality_decision_sample_size") or 0) for row in visible)
+    rework_weight = sum(
+        float(row.get("quality_rework_rate") or 0) * int(row.get("quality_decision_sample_size") or 0)
+        for row in visible
+    )
+    rework_rate = round(rework_weight / rework_samples, 1) if rework_samples else None
+    alerts = []
+    for row in visible:
+        if int(row.get("blocked") or 0):
+            alerts.append({"level": "danger", "title": "Delivery blockage",
+                           "detail": f"{row['blocked']} blocked order(s)", "group": row["group"]})
+        if int(row.get("open_disputes") or 0):
+            alerts.append({"level": "warning", "title": "Open payout dispute",
+                           "detail": f"{row['open_disputes']} open dispute(s)", "group": row["group"]})
+        if int(row.get("underpriced_offers") or 0):
+            alerts.append({"level": "info", "title": "Underpriced offer",
+                           "detail": f"{row['underpriced_offers']} offer(s) need review", "group": row["group"]})
+
+    status_counts = {
+        "orders": sum_field("orders"),
+        "settled": sum_field("settled"),
+        "in_progress": sum_field("in_progress"),
+        "in_delivery": sum_field("in_delivery"),
+        "closed": sum_field("closed"),
+        "blocked": sum_field("blocked"),
+        "cancelled": sum_field("cancelled"),
+    }
+    return {
+        "generated_at": time.time(),
+        "kpis": {
+            "groups": len(visible),
+            "members": int(total_members),
+            "active_members": int(active_members),
+            "orders": status_counts["orders"],
+            "closed_orders": status_counts["closed"],
+            "in_progress": status_counts["in_progress"],
+            "blocked_orders": status_counts["blocked"],
+            "open_disputes": sum_field("open_disputes"),
+            "open_concerns": open_concerns,
+            "quality_rework_rate": rework_rate,
+            "demo_payments": demo_payment_total,
+        },
+        "status_counts": status_counts,
+        "groups": visible,
+        "suppressed_groups": sum(1 for row in summary if not isinstance(row.get("orders"), int)),
+        "alerts": alerts[:12],
+        "concerns": concerns,
+        "recent_activity": [
+            {"id": event.i, "type": event.type, "order_id": event.order_id, "created": event.ts}
+            for event in reversed(recent)
+        ],
+    }
 def open_registration(): return os.getenv("OPEN_REGISTRATION", "0") == "1"
 def register_self(phone, name, role, skill=None, lang="en"):
     """A new number registers itself over WhatsApp (language -> name -> role -> skill). Only when OPEN_REGISTRATION=1; otherwise the leader adds members."""
@@ -2890,6 +3223,8 @@ def dispatch(user, oid, courier, tracking="", date="", note=""):
     if not courier: raise Err(422, "Say how it is being sent (courier, bus, own vehicle, hand delivery)")
     with db.S() as s:
         o = _order(s, oid, user); _need(o, "ready_for_delivery"); d = _dv(o); qc = d["qc"]
+        if not qc:
+            raise Err(409, "Complete the packed-pieces quantity check before dispatch")
         sh = {"i": len(d["shipments"]), "qty": qc["counted"], "courier": courier, "tracking": str(tracking or "")[:60], "date": str(date or "")[:30], "note": str(note)[:200], "photo": None, "received": None, "signoff": None, "ts": time.time()}
         _ndv(o, shipments=d["shipments"] + [sh]); _set(o, "dispatched"); _log(s, o, "delivery.dispatched", user, {"i": sh["i"], "qty": sh["qty"], "courier": courier, "tracking": sh["tracking"]}); s.commit()
         b = s.get(db.User, o.buyer_id)

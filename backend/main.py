@@ -111,6 +111,12 @@ def verify(b: dict, resp: Response):
     u = auth.verify_otp(b.get("phone", ""), str(b.get("code", "")))
     resp.set_cookie("sk", auth.make_token(u["id"]), httponly=True, samesite="lax", secure=auth.SECURE_COOKIE, max_age=auth.TTL)
     return {**u, "home": HOME[u["role"]]}
+@app.post("/api/auth/officer-login")
+def officer_login(b: dict, resp: Response):
+    u = auth.verify_officer_credentials(b.get("username", ""), b.get("password", ""))
+    resp.set_cookie("sk", auth.make_token(u["id"]), httponly=True, samesite="lax",
+                    secure=auth.SECURE_COOKIE, max_age=auth.TTL)
+    return {**u, "home": HOME["officer"]}
 @app.post("/api/auth/magic-link/verify")
 def verify_magic(b: dict, resp: Response):
     u = svc.consume_magic_link(b.get("token", ""))
@@ -210,6 +216,8 @@ B = Depends(auth.require("buyer"))
 def products(): return svc.products()
 @app.get("/api/buyer/groups")
 def b_groups(u=B): return svc.groups()
+@app.get("/api/buyer/groups/{group_id}/passport")
+def b_group_passport(group_id: int, u=B): return svc.buyer_passport(u, group_id)
 @app.get("/api/buyer/products")
 def b_products(u=B): return svc.buyer_products(u)
 @app.get("/api/buyer/home")
@@ -259,6 +267,10 @@ def l_orders(u=L): return svc.my_orders(u)
 def l_review(oid: int, u=L): return svc.review(u, oid)
 @app.get("/api/leader/overview")
 def l_overview(summary: bool = False, u=L): return svc.leader_overview(u, summary_only=summary)
+@app.get("/api/leader/passport")
+def l_passport(u=L): return svc.leader_passport(u)
+@app.get("/api/leader/demand-forecast")
+def l_demand_forecast(u=L): return svc.demand_forecast(u)
 @app.get("/api/leader/orders/{oid}")
 def l_order_detail(oid: int, u=L): return svc.leader_order_detail(u, oid)
 @app.get("/api/leader/orders/{oid}/notes")
@@ -441,6 +453,11 @@ def _img(data_url):
 # ---- officer / mission / federation: aggregates only ----
 @app.get("/api/officer/summary")
 def o_summary(u=Depends(auth.require("officer"))): return svc.officer_summary()
+@app.get("/api/officer/dashboard")
+def o_dashboard(u=Depends(auth.require("officer"))): return svc.officer_dashboard(u)
+@app.post("/api/officer/concerns/{concern_id}/resolve")
+def o_resolve_concern(concern_id: int, b: dict, u=Depends(auth.require("officer"))):
+    return svc.officer_resolve_concern(u, concern_id, str(b.get("status", "resolved")), str(b.get("note", "")))
 @app.get("/api/officer/quality")
 def o_quality(u=Depends(auth.require("officer"))): return svc.officer_summary()
 @app.get("/api/officer/concerns")

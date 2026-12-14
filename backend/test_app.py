@@ -6,6 +6,17 @@ import fixtures, bot, bootstrap, svc, auth
 LEADER, BUYER, OFFICER, SELLER = "+919000000001", "+919000000002", "+919000000009", "+919000000100"
 ORDER = fixtures.DATA["order_text"]
 
+def test_mission_officer_username_password_login(world):
+    c = TestClient(world.app)
+    bad = c.post("/api/auth/officer-login", json={"username": "admin", "password": "wrong"})
+    assert bad.status_code == 401
+    good = c.post("/api/auth/officer-login", json={"username": "admin", "password": "sakhi@123"})
+    assert good.status_code == 200
+    assert good.json()["role"] == "officer"
+    assert good.json()["home"] == "/app/officer.html"
+    assert c.get("/api/me").json()["role"] == "officer"
+    assert c.get("/api/officer/summary").status_code == 200
+
 def test_login_rbac_and_no_enumeration(world):
     c = TestClient(world.app)
     assert c.get("/api/me").status_code == 401
@@ -35,6 +46,32 @@ def test_otp_rejects_short_phone_number(world):
     response = c.post("/api/auth/request-otp", json={"phone": "881062776"})
     assert response.status_code == 422
     assert "10-digit" in response.json()["detail"]
+
+def test_digital_passport(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    buyer_passport = b.get(f"/api/buyer/groups/{gid}/passport")
+    leader_passport = l.get("/api/leader/passport")
+    assert buyer_passport.status_code == 200
+    assert leader_passport.status_code == 200
+    assert buyer_passport.json()["id"] == gid
+    assert leader_passport.json()["member_count"] >= 1
+    assert 0 <= leader_passport.json()["score"] <= 100
+    assert leader_passport.json()["badge_label"] in (
+        "Verified SHG", "Established SHG", "Growing SHG"
+    )
+
+def test_leader_demand_forecast(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    b.post("/api/buyer/orders", json={"group_id": gid, "text": "100 cloth bags at Rs 60 each by 7 days"})
+    forecast = l.get("/api/leader/demand-forecast")
+    assert forecast.status_code == 200
+    data = forecast.json()
+    assert data["period"] == "next 30 days"
+    assert data["total_forecast"] >= 100
+    assert any(item["key"] == "cloth_bag" and item["observed_orders"] >= 1
+               for item in data["products"])
 
 def test_custom_product_and_buyer_counter_offer(world):
     b, l = world.login(BUYER), world.login(LEADER)
@@ -241,6 +278,24 @@ def test_dispute_blocks_settlement_until_resolved(world):
     for ph in ("+919000000101", "+919000000102"): world.login(ph).post(f"/api/seller/orders/{oid}/payout/approve")
     assert l.get("/api/leader/orders").json()[0]["status"] == "payout_pending"
     assert l.post(f"/api/leader/orders/{oid}/disputes/0/resolve", json={"note": "recounted"}).json()["status"] == "settled"
+
+def test_officer_command_dashboard_and_concern_resolution(world):
+    officer = world.login(OFFICER)
+    seller = world.login(SELLER)
+    raised = seller.post("/api/seller/concern", json={"message": "Need confidential scheduling support"})
+    assert raised.status_code == 200
+    dashboard = officer.get("/api/officer/dashboard")
+    assert dashboard.status_code == 200
+    data = dashboard.json()
+    assert "kpis" in data and "groups" in data and "recent_activity" in data
+    assert "open_concerns" in data["kpis"]
+    concerns = officer.get("/api/officer/concerns").json()
+    assert concerns and any(c["status"] == "open" for c in concerns)
+    concern_id = next(c["id"] for c in concerns if c["status"] == "open")
+    resolved = officer.post(f"/api/officer/concerns/{concern_id}/resolve",
+                            json={"status": "resolved", "note": "Support team contacted"})
+    assert resolved.status_code == 200
+    assert resolved.json()["status"] == "resolved"
 
 def test_officer_sees_aggregates_only(world):
     b, o = world.login(BUYER), world.login(OFFICER)
@@ -934,6 +989,9 @@ def _settled(world):
 
 def test_delivery_partial_then_closed(world):
     b, l, oid = _settled(world); qty = b.get("/api/buyer/orders").json()[0]["order"]["qty"]
+    detail = l.get(f"/api/leader/orders/{oid}")
+    assert detail.status_code == 200
+    assert detail.json()["delivery"]["qc"]["counted"] == 0
     assert l.post(f"/api/leader/orders/{oid}/dispatch", json={"courier": "bus"}).status_code == 409        # must pass the quantity check first
     assert l.post(f"/api/leader/orders/{oid}/ready", json={"counted": qty + 1}).status_code == 422          # cannot pack more than owed
     assert l.post(f"/api/leader/orders/{oid}/ready", json={"counted": qty - 10}).json()["status"] == "ready_for_delivery"

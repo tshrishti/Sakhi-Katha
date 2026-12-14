@@ -12,6 +12,8 @@ if not SECRET:
     SECRET = "dev-only-secret"
 TTL = 8 * 3600
 SECURE_COOKIE = os.getenv("PUBLIC_URL", "").startswith("https")   # Secure cookies only work over https (ngrok / hosted); plain http://localhost needs them off
+OFFICER_USERNAME = os.getenv("OFFICER_USERNAME", "admin").strip().lower()
+OFFICER_PASSWORD = os.getenv("OFFICER_PASSWORD", "sakhi@123")
 def norm(phone):
     raw = str(phone).strip().replace("whatsapp:", "")
     if raw.startswith("+"):
@@ -78,6 +80,19 @@ def request_otp(phone):
             o.sent += 1
             s.commit()
     return {"sent": True, **({"dev_code": code} if DEV else {})}
+
+def verify_officer_credentials(username, password):
+    username_ok = hmac.compare_digest(str(username or "").strip().lower(), OFFICER_USERNAME)
+    password_ok = hmac.compare_digest(str(password or ""), OFFICER_PASSWORD)
+    if not (username_ok and password_ok):
+        raise HTTPException(401, "Invalid mission-officer username or password")
+    with db.S() as s:
+        u = s.scalars(select(db.User).where(
+            db.User.role == "officer", db.User.active == True
+        ).order_by(db.User.id)).first()  # noqa: E712
+        if not u:
+            raise HTTPException(401, "No active mission-officer account is configured")
+        return {"id": u.id, "name": u.name, "role": u.role}
 
 def verify_otp(phone, code):
     if not valid_phone(phone):

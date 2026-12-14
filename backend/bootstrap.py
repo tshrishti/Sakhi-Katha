@@ -235,7 +235,10 @@ def _ensure_demo_data(s, g):
                       "specifications": "Reusable grocery bags"},
             "unclear": [], "declined": [], "disputes": [],
             "quote": 62, "due_at": now + 86400,
-            "delivery": {"shipments": [], "blocked": None},
+            "delivery": {"shipments": [], "delivered": 0, "blocked": None,
+                         "qc": {"counted": 80, "owed": 80, "match": True,
+                                "note": "Demo ready-for-dispatch quantity check",
+                                "by": None, "ts": now}},
         },
     )
     s.add(ready); s.flush()
@@ -267,6 +270,10 @@ def ensure():
         if not s.scalars(select(db.User).where(db.User.phone == leader_phone)).first():
             s.add(db.User(phone=leader_phone, name=os.getenv("OWNER_NAME", "Priyancy"), role="leader",
                           group_id=g.id, consent_at=time.time(), lang="en"))
+        officer = s.scalars(select(db.User).where(db.User.role == "officer", db.User.active == True)).first()
+        if not officer:
+            s.add(db.User(phone="+919000000009", name="Mission Officer", role="officer",
+                          consent_at=time.time(), lang="en"))
         s.flush()
         _ensure_demo_data(s, g)
         join_code = os.getenv("GROUP_JOIN_CODE", "").strip()
