@@ -71,6 +71,111 @@ def _ensure_demo_data(s, g):
         s.commit()
         return
 
+    rich_orders = [
+        ("Cotton Shirt", "cotton_shirt", 60, 320, "in_production", real_buyer.id),
+        ("Cotton Tablecloth", "tablecloth", 40, 420, "settled", fake_buyer.id),
+        ("Zip Utility Pouch", "pouch", 75, 125, "closed", real_buyer.id),
+        ("Printed Saree", "saree", 25, 650, "ready_for_delivery", fake_buyer.id),
+        ("Kitchen Apron", "apron", 100, 195, "blocked", real_buyer.id),
+        ("Canvas Tote Bag", "tote_bag", 150, 220, "closed", fake_buyer.id),
+    ]
+    now = time.time()
+    existing_markers = {
+        str(o.data.get("demo_seed"))
+        for o in s.scalars(select(db.Order).where(db.Order.group_id == g.id)).all()
+    }
+    for index, (product, product_key, qty, price, status, buyer_id) in enumerate(rich_orders):
+        marker = f"rich-demo-{product_key}-{buyer_id}"
+        if marker in existing_markers:
+            continue
+        due = now - (index + 1) * 86400 if status in ("closed",) else now + (index + 2) * 86400
+        rich_assignments = [
+            {"member": member.id, "name": member.name, "stage": "cutting", "units": qty,
+             "rate": 12 if product_key == "cotton_shirt" else 8,
+             "expected_pay": qty * (12 if product_key == "cotton_shirt" else 8)},
+            {"member": kavita.id, "name": kavita.name, "stage": "stitching", "units": qty,
+             "rate": 45 if product_key == "cotton_shirt" else 18,
+             "expected_pay": qty * (45 if product_key == "cotton_shirt" else 18)},
+            {"member": pooja.id, "name": pooja.name, "stage": "packing", "units": qty,
+             "rate": 6,
+             "expected_pay": qty * 6},
+        ]
+        delivery = {"shipments": [], "delivered": qty if status == "closed" else 0, "blocked": None}
+        if status == "closed":
+            delivery["shipments"] = [{"i": 0, "qty": qty, "courier": "Demo Courier",
+                                      "tracking": f"DEMO{1000 + index}", "received": qty,
+                                      "signoff": {"ts": due, "by": buyer_id}, "ts": due - 86400}]
+        if status == "blocked":
+            delivery["blocked"] = {"reason": "Colour was not available from the local supplier", "prev": "in_production"}
+        order = db.Order(
+            group_id=g.id, buyer_id=buyer_id, status=status,
+            created=now - (8 + index) * 86400,
+            data={
+                "demo_seed": marker,
+                "order": {"product": product, "product_key": product_key, "qty": qty,
+                          "offered_price": price, "deadline_days": 7,
+                          "colour": ("Blue", "Green", "Maroon", "Yellow", "Red", "Natural")[index],
+                          "specifications": f"Demo {product} order for complete dashboard coverage"},
+                "unclear": [], "declined": [], "disputes": [],
+                "quote": price - 5, "due_at": due,
+                "plan": {"assignments": rich_assignments, "feasible": True, "issues": []},
+                "progress": {
+                    f"{member.id}:cutting": qty if status in ("settled", "ready_for_delivery", "closed") else qty * 3 // 4,
+                    f"{kavita.id}:stitching": qty if status in ("settled", "ready_for_delivery", "closed") else qty // 2,
+                    f"{pooja.id}:packing": qty if status in ("settled", "ready_for_delivery", "closed") else qty // 3,
+                },
+                "approvals": {"leader": True, "members": [member.id, kavita.id, pooja.id]},
+                "delivery": delivery,
+                "checklist": [{"id": "finish", "label": "Clean finishing"},
+                              {"id": "colour", "label": "Match requested colour"}],
+            },
+        )
+        s.add(order); s.flush()
+        s.add(db.QualitySpec(order_id=order.id,
+                             checklist=order.data["checklist"], tolerance_pct=5,
+                             approved_by_leader=True, version=1))
+        s.add(db.BuyerPayment(order_id=order.id, status="paid" if status == "closed" else "advance",
+                              amount=price * qty * (1 if status == "closed" else 0.25),
+                              paid_at=now - index * 86400,
+                              note="Demo milestone payment", actor_id=buyer_id))
+        existing_markers.add(marker)
+
+    s.flush()
+    for order in s.scalars(select(db.Order).where(db.Order.group_id == g.id)).all():
+        if not order.data.get("demo_seed"):
+            continue
+        if order.status == "closed":
+            existing = s.scalars(select(db.BuyerRating).where(db.BuyerRating.order_id == order.id)).first()
+            if not existing:
+                s.add(db.BuyerRating(order_id=order.id, buyer_id=order.buyer_id,
+                                     group_id=g.id, stars=5 if order.id % 2 else 4,
+                                     comment="Excellent finishing and timely communication.",
+                                     created=now))
+
+    leader = s.scalars(select(db.User).where(
+        db.User.group_id == g.id, db.User.role == "leader", db.User.active == True
+    )).first()
+    if leader:
+        for message, recipient in (
+            ("Please keep a 10-piece sample ready for the next quality review.", member),
+            ("Kavita, update your stitching progress before evening.", kavita),
+            ("Packing materials arrive tomorrow. Keep the dispatch area clear.", pooja),
+        ):
+            exists = s.scalars(select(db.Notice).where(db.Notice.group_id == g.id,
+                                                       db.Notice.message == message)).first()
+            if not exists:
+                s.add(db.Notice(group_id=g.id, user_id=recipient.id, sender_id=leader.id,
+                                message=message, created=now))
+
+        leave = s.scalars(select(db.LeaveRequest).where(db.LeaveRequest.group_id == g.id,
+                                                        db.LeaveRequest.user_id == member.id)).first()
+        if not leave:
+            s.add(db.LeaveRequest(group_id=g.id, user_id=member.id,
+                                  days=[time.strftime("%Y-%m-%d", time.localtime(now + 86400)),
+                                        time.strftime("%Y-%m-%d", time.localtime(now + 2 * 86400))],
+                                  reason="Family event",
+                                  status="pending", created=now, updated=now))
+
     has_demo_orders = any(
         o.data.get("demo_seed") is True
         for o in s.scalars(select(db.Order).where(db.Order.group_id == g.id)).all()
