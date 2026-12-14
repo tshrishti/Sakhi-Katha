@@ -18,6 +18,8 @@ def _card(o):
     return o.data.get("rate_card") or ratecards.default_card(defaults.DEFAULT_PRODUCT)
 def _product_key(value):
     value = str(value or "").strip().lower()
+    if value == "custom":
+        return "custom"
     return value if value in defaults.TEMPLATES else defaults.detect(value)
 def _snapshot(s, o):
     od = o.data["order"]; key = defaults.detect(od.get("product")) or defaults.detect((o.data.get("evidence") or {}).get("text", "")) or o.data.get("product_key") or defaults.DEFAULT_PRODUCT
@@ -118,6 +120,7 @@ def _view(s, o, user):
     d = o.data
     lang = _lang(s, user["id"])
     v = {"id": o.id, "status": o.status, "status_label": i18n.status_label(o.status, lang), "order": d["order"], "unclear": d.get("unclear", []), "quote": d.get("quote"), "product": (d.get("rate_card") or {}).get("product", defaults.DEFAULT_PRODUCT), "delivery": _dview(o), "due_at": o.data.get("due_at"), "days_left": _days_left(o), "task_accepted": o.data.get("task_accepted", []) ,
+         "counter_offer": d.get("counter_offer"),
          "payment_milestones": d.get("payment_milestones", {}),
          "payout_releases": d.get("payout_releases", [])}
     pg = _progress(o)
@@ -527,8 +530,16 @@ def buyer_submit_order(user, group_id, details):
     if days < 1 or days > 365: raise Err(422, "Delivery time must be between 1 and 365 days")
     if not math.isfinite(offered) or offered <= 0: raise Err(422, "Price per piece must be positive")
     product_key = _product_key(details.get("product"))
-    if product_key not in defaults.TEMPLATES: raise Err(422, "Choose a listed product")
-    order = {"product": defaults.TEMPLATES[product_key]["label"], "product_key": product_key,
+    if product_key == "custom":
+        custom_name = str(details.get("custom_product") or "").strip()[:100]
+        if not custom_name:
+            raise Err(422, "Enter the custom product name")
+        product_label = custom_name
+    elif product_key in defaults.TEMPLATES:
+        product_label = defaults.TEMPLATES[product_key]["label"]
+    else:
+        raise Err(422, "Choose a catalogue product or enter a custom product")
+    order = {"product": product_label, "product_key": product_key,
              "qty": qty, "offered_price": offered, "deadline_days": days,
              "colour": str(details.get("colour") or "")[:80],
              "specifications": str(details.get("specifications") or "")[:1000],
@@ -574,7 +585,7 @@ def submit_order(user, group_id, text, pre=None):
         if pre and pre.get("evidence"): data["evidence"] = pre["evidence"]           # original text / transcript / photo / PDF text the order was read from
         if user["role"] == "leader": data["on_behalf"] = True                          # the leader placed it for a buyer (named in the order)
         o = db.Order(group_id=g.id, buyer_id=user["id"], status="submitted", created=time.time(), data=data)
-        data["product_key"] = defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
+        data["product_key"] = od.get("product_key") or defaults.detect(od.get("product")) or defaults.detect(text) or defaults.DEFAULT_PRODUCT
         data["rate_card"] = ratecards.active(s, g.id, data["product_key"])
         s.add(o); s.flush()
         reference_image_id = None
@@ -742,6 +753,70 @@ def accept_quote(user, oid):
             _queue_action(s, leader, "leader_order", o.id, "accepted_order_action", {
                 "order": o.id, "price": o.data["quote"],
             }, "action_title_plan")
+        return _view(s, o, user)
+
+def buyer_counter_offer(user, oid, amount, note=""):
+    if user["role"] != "buyer":
+        raise Err(403, "Only the buyer can offer a counterprice")
+    try:
+        offered = D(str(amount))
+    except Exception:
+        raise Err(422, "Enter a valid counterprice")
+    if not offered.is_finite() or offered <= 0:
+        raise Err(422, "Counterprice must be above zero")
+    with db.S() as s:
+        o = _order(s, oid, user)
+        if o.status not in ("submitted", "quoted"):
+            raise Err(409, "Counterprices are only accepted before work starts")
+        previous = o.data.get("counter_offer")
+        history = list(o.data.get("counter_offer_history") or [])
+        if previous:
+            history.append(dict(previous))
+        counter = {
+            "amount": str(E.q(offered)),
+            "note": str(note or "").strip()[:300],
+            "status": "pending",
+            "buyer_id": user["id"],
+            "created": time.time(),
+        }
+        _set(o, counter_offer=counter, counter_offer_history=history)
+        _log(s, o, "buyer.counter_offer", user,
+             {"amount": counter["amount"], "note": counter["note"],
+              "previous_quote": o.data.get("quote")})
+        s.commit()
+        for leader in s.scalars(select(db.User).where(
+            db.User.group_id == o.group_id, db.User.role == "leader", db.User.active == True
+        )):
+            notify.send(leader.phone,
+                        f"Buyer counter-offer for order #{o.id}: ₹{counter['amount']} per piece.")
+        return _view(s, o, user)
+
+def leader_resolve_counter_offer(user, oid, accept):
+    _leader_only(user)
+    with db.S() as s:
+        o = _order(s, oid, user)
+        counter = dict(o.data.get("counter_offer") or {})
+        if counter.get("status") != "pending":
+            raise Err(409, "There is no pending buyer counter-offer")
+        if accept:
+            amount = counter["amount"]
+            counter["status"] = "accepted"
+            counter["resolved_by"] = user["id"]
+            counter["resolved_at"] = time.time()
+            _set(o, "quoted", counter_offer=counter, quote=amount)
+            message = f"Your counter-offer for order #{o.id} was accepted at ₹{amount} per piece."
+        else:
+            counter["status"] = "rejected"
+            counter["resolved_by"] = user["id"]
+            counter["resolved_at"] = time.time()
+            _set(o, counter_offer=counter)
+            message = f"Your counter-offer for order #{o.id} was not accepted. The existing quote remains."
+        _log(s, o, "leader.counter_offer_resolved", user,
+             {"status": counter["status"], "amount": counter["amount"]})
+        buyer = s.get(db.User, o.buyer_id)
+        if buyer:
+            notify.send(buyer.phone, message)
+        s.commit()
         return _view(s, o, user)
 
 # ---- leader ----

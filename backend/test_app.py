@@ -35,6 +35,38 @@ def test_otp_rejects_short_phone_number(world):
     assert response.status_code == 422
     assert "10-digit" in response.json()["detail"]
 
+def test_custom_product_and_buyer_counter_offer(world):
+    b, l = world.login(BUYER), world.login(LEADER)
+    gid = b.get("/api/buyer/groups").json()[0]["id"]
+    response = b.post("/api/buyer/orders/form", json={
+        "group_id": gid,
+        "product": "custom",
+        "custom_product": "School uniform apron",
+        "qty": 40,
+        "offered_price": 180,
+        "deadline_days": 10,
+        "colour": "Green",
+        "delivery_address": "Demo address",
+        "specifications": "Three pockets and embroidered logo",
+    })
+    assert response.status_code == 200
+    oid = response.json()["id"]
+    assert response.json()["order"]["product"] == "School uniform apron"
+
+    quoted = l.post(f"/api/leader/orders/{oid}/quote", json={})
+    assert quoted.status_code == 200
+    counter = b.post(f"/api/buyer/orders/{oid}/counter", json={
+        "amount": 175,
+        "note": "Please consider the annual repeat order",
+    })
+    assert counter.status_code == 200
+    assert counter.json()["counter_offer"]["status"] == "pending"
+
+    resolved = l.post(f"/api/leader/orders/{oid}/counter/accept")
+    assert resolved.status_code == 200
+    assert float(resolved.json()["quote"]) == 175
+    assert resolved.json()["counter_offer"]["status"] == "accepted"
+
 def test_demo_milestone_payments_release_member_payouts(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]

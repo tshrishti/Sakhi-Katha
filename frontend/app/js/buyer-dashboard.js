@@ -41,6 +41,7 @@ function buyerOrderCard(order) {
   const lastShipment = shipments[shipments.length - 1];
   const cancellable = ['submitted','quoted','accepted','planned'].includes(order.status);
   const milestones = order.payment_milestones || {};
+  const counter = order.counter_offer;
   const paymentMarkup = `<section class="payment-plan"><h4>Fair payment plan</h4>
     ${['advance','production','delivery'].map(key=>{
       const milestone=milestones[key];
@@ -62,6 +63,8 @@ function buyerOrderCard(order) {
     <div class="buyer-progress" role="img" aria-label="${Number(order.progress_pct || 0)} percent of reported work complete"><span style="width:${Math.max(0,Math.min(100,Number(order.progress_pct||0)))}%"></span></div>
     <p>${Number(order.progress_pct || 0)}% work reported complete · progress is based on member reports</p>
     ${order.quote ? `<p>Your quote: ${buyerMoney(order.quote)} per piece</p>` : ''}
+    ${counter ? `<p class="${counter.status==='pending'?'warn':''}">Your counter-offer: ${buyerMoney(counter.amount)} per piece · ${esc(counter.status)}${counter.note ? ` · ${esc(counter.note)}` : ''}</p>` : ''}
+    ${['submitted','quoted'].includes(order.status) ? `<div class="row"><label for="counter-${order.id}">Offer a counterprice (₹/piece)</label><input id="counter-${order.id}" type="number" min="0.01" step="0.01" value="${esc(counter?.status==='pending'?counter.amount:(order.quote||order.order.offered_price||''))}"><input id="counter-note-${order.id}" maxlength="300" placeholder="Optional note"><button class="secondary" onclick="buyerCounterOffer(${order.id})">${counter?.status==='pending'?'Update offer':'Send counter-offer'}</button></div>` : ''}
     ${order.buyer_payment?.status && order.buyer_payment.status !== 'not_recorded' ? `<p>Payment record: ${buyerSafe(order.buyer_payment.status)} · ${buyerMoney(order.buyer_payment.amount)}${order.buyer_payment.note ? ` · ${buyerSafe(order.buyer_payment.note)}` : ''}</p>` : ''}
     ${order.status === 'quoted' ? `<button onclick="buyerAccept(${order.id})">✓ Accept quote</button>` : ''}
     ${paymentMarkup}
@@ -205,12 +208,13 @@ async function buyerCheckoutCart() {
 function renderBuyerNewOrder() {
   const groups = buyerData.groups || [];
   const groupOptions = groups.map(group => `<option value="${group.id}" ${Number(group.id) === Number(buyerData.preferred_group_id) ? 'selected' : ''}>${buyerSafe(group.name)} · ${buyerSafe(group.village)}</option>`).join('');
-  const productOptions = buyerProducts.map(product => `<option value="${esc(product.key)}">${buyerSafe(product.label)}</option>`).join('');
+  const productOptions = buyerProducts.map(product => `<option value="${esc(product.key)}">${buyerSafe(product.label)} · ${buyerMoney(product.price)}</option>`).join('') + '<option value="custom">Custom product (not in catalogue)</option>';
   document.getElementById('buyer-panel').innerHTML = `<section class="card buyer-form">
     <div class="dashboard-heading"><div><h2>Place a new order</h2><p class="muted">The group sees the contact number on your account so it can confirm details.</p></div>
       <button class="secondary" onclick="buyerRepeatLast()">Repeat last order</button></div>
     <label class="field">Choose a group<select id="buyer-order-group" required>${groupOptions}</select></label>
-    <div class="buyer-form-grid"><label class="field">Product<select id="buyer-product">${productOptions}</select></label>
+    <div class="buyer-form-grid"><label class="field">Product<select id="buyer-product" onchange="buyerToggleCustomProduct()">${productOptions}</select></label>
+      <label class="field" id="buyer-custom-product-field" hidden>Custom product name<input id="buyer-custom-product" maxlength="100" placeholder="e.g. School uniform apron"></label>
       <label class="field">Quantity<input id="buyer-qty" type="number" min="1" max="100000" required></label>
       <label class="field">Your offer per piece (₹)<input id="buyer-offer" type="number" min="0.01" step="0.01" required></label>
       <label class="field">Delivery in days<input id="buyer-days" type="number" min="1" max="365" required></label>
@@ -221,6 +225,13 @@ function renderBuyerNewOrder() {
     <label class="field">Reference photo (optional)<input id="buyer-reference-photo" type="file" accept="image/jpeg,image/png,image/webp"><span class="muted">A clear photo of the item you want made. The group leader can view it with the sample.</span></label>
     <button onclick="buyerPlaceOrder()">Send order</button>
   </section>`;
+}
+
+function buyerToggleCustomProduct() {
+  const custom = document.getElementById('buyer-product')?.value === 'custom';
+  const field = document.getElementById('buyer-custom-product-field');
+  if (field) field.hidden = !custom;
+  if (custom) document.getElementById('buyer-custom-product')?.focus();
 }
 
 function renderBuyerGroups() {
@@ -250,6 +261,19 @@ function renderBuyerMe() {
 async function buyerAccept(id) {
   try { await api(`/buyer/orders/${id}/accept`, 'POST'); toast('Quote accepted'); await loadBuyer(); }
   catch (error) { toast(error.message, 1); }
+}
+
+async function buyerCounterOffer(id) {
+  const amount = document.getElementById(`counter-${id}`).value;
+  const note = document.getElementById(`counter-note-${id}`).value;
+  if (!amount || Number(amount) <= 0) { toast('Enter a valid counterprice.', 1); return; }
+  try {
+    await api(`/buyer/orders/${id}/counter`, 'POST', {amount:Number(amount), note});
+    toast('Counter-offer sent to the group');
+    await loadBuyer();
+  } catch (error) {
+    toast(error.message, 1);
+  }
 }
 
 async function buyerDemoPayment(id, milestone) {
@@ -305,6 +329,7 @@ async function buyerPlaceOrder() {
   const details = {
     group_id:Number(document.getElementById('buyer-order-group').value),
     product:document.getElementById('buyer-product').value,
+    custom_product:document.getElementById('buyer-custom-product')?.value || '',
     qty:document.getElementById('buyer-qty').value,
     offered_price:document.getElementById('buyer-offer').value,
     deadline_days:document.getElementById('buyer-days').value,

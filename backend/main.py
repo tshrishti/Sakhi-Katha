@@ -227,6 +227,9 @@ def b_submit_form(b: dict, u=B): return svc.buyer_submit_order(u, b.get("group_i
 def b_orders(u=B): return svc.my_orders(u)
 @app.post("/api/buyer/orders/{oid}/accept")
 def b_accept(oid: int, u=B): return svc.accept_quote(u, oid)
+@app.post("/api/buyer/orders/{oid}/counter")
+def b_counter(oid: int, b: dict, u=B):
+    return svc.buyer_counter_offer(u, oid, b.get("amount"), str(b.get("note", "")))
 @app.post("/api/buyer/orders/{oid}/payment/demo")
 def b_demo_payment(oid: int, b: dict, u=B):
     return svc.demo_buyer_payment(u, oid, str(b.get("milestone", "")))
@@ -281,6 +284,11 @@ def l_buyers(u=L): return svc.leader_buyers(u)
 def l_buyer_contact(buyer_id: int, u=L): return svc.leader_buyer_contact(u, buyer_id)
 @app.post("/api/leader/orders/{oid}/quote")
 def l_quote(oid: int, b: dict, u=L): return svc.quote(u, oid, b.get("counter"))
+@app.post("/api/leader/orders/{oid}/counter/{decision}")
+def l_counter_decision(oid: int, decision: str, u=L):
+    if decision not in ("accept", "reject"):
+        raise HTTPException(422, "Decision must be accept or reject")
+    return svc.leader_resolve_counter_offer(u, oid, decision == "accept")
 @app.post("/api/leader/orders/{oid}/plan")
 def l_plan(oid: int, u=L): return svc.plan(u, oid)
 @app.post("/api/leader/orders/{oid}/start")
