@@ -13,8 +13,14 @@ if not SECRET:
 TTL = 8 * 3600
 SECURE_COOKIE = os.getenv("PUBLIC_URL", "").startswith("https")   # Secure cookies only work over https (ngrok / hosted); plain http://localhost needs them off
 def norm(phone):
-    p = "".join(c for c in str(phone).replace("whatsapp:", "") if c.isdigit() or c == "+")
-    return p if p.startswith("+") else "+91" + p[-10:]
+    raw = str(phone).strip().replace("whatsapp:", "")
+    if raw.startswith("+"):
+        digits = "".join(c for c in raw[1:] if c.isdigit())
+        return "+" + digits if digits else "+91"
+    digits = "".join(c for c in raw if c.isdigit())
+    if digits.startswith("91") and len(digits) == 12:
+        return "+" + digits
+    return "+91" + digits[-10:] if len(digits) >= 10 else "+91" + digits
 def _h(code): return hashlib.sha256((code + SECRET).encode()).hexdigest()
 def _sig(b): return hmac.new(SECRET.encode(), b, hashlib.sha256).hexdigest()
 def make_token(uid):
@@ -48,9 +54,21 @@ def request_otp(phone):
         if now - o.window_start > 3600: o.window_start, o.sent = now, 0
         if o.sent >= 5: raise HTTPException(429, "Too many codes requested. Try again later.")
         code = f"{secrets.randbelow(10**6):06d}"
-        o.code_hash, o.expires, o.attempts, o.sent = _h(code), now + 300, 0, o.sent + 1
+        o.code_hash, o.expires, o.attempts = _h(code), now + 300, 0
         s.commit()
-    notify.send(phone, f"Sakhi Khata login code: {code}. Valid for 5 minutes. Do not share it.")
+    sent = notify.send(phone, f"Sakhi Khata login code: {code}. Valid for 5 minutes. Do not share it.")
+    if not sent:
+        with db.S() as s:
+            o = s.get(db.Otp, phone)
+            if o:
+                o.expires = 0
+                s.commit()
+        raise HTTPException(503, "The sign-in code could not be sent by WhatsApp. Please try again.")
+    with db.S() as s:
+        o = s.get(db.Otp, phone)
+        if o:
+            o.sent += 1
+            s.commit()
     return {"sent": True, **({"dev_code": code} if DEV else {})}
 
 def verify_otp(phone, code):

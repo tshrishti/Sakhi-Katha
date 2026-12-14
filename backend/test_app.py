@@ -21,6 +21,14 @@ def test_otp_rate_limit_and_single_use(world):
     assert c.post("/api/auth/verify", json={"phone": BUYER, "code": codes[-1]}).status_code == 200
     assert c.post("/api/auth/verify", json={"phone": BUYER, "code": codes[-1]}).status_code == 401
 
+def test_otp_delivery_failure_is_reported(world, monkeypatch):
+    import notify
+    monkeypatch.setattr(notify, "send", lambda phone, text: False)
+    c = TestClient(world.app)
+    response = c.post("/api/auth/request-otp", json={"phone": BUYER})
+    assert response.status_code == 503
+    assert "could not be sent" in response.json()["detail"]
+
 def test_full_lifecycle_with_quorum_and_scoping(world):
     b, l = world.login(BUYER), world.login(LEADER)
     gid = b.get("/api/buyer/groups").json()[0]["id"]
