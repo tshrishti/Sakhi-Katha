@@ -6,7 +6,7 @@ import datetime, os, re, time
 from dataclasses import dataclass
 from decimal import Decimal as D
 from sqlalchemy import select
-import db, defaults, engine as E, i18n, llm, screening, svc
+import db, defaults, engine as E, i18n, llm, screening, svc, voice
 import pay_explainer
 import buyer_bot
 
@@ -17,7 +17,7 @@ class VoiceReplay:
 
 GREET = {"hi", "hii", "hiii", "hello", "hey", "hlo", "namaste", "namaskar", "menu", "start", "नमस्ते", "हेलो", "हाय", "मेनू", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ"}
 STOP = {"cancel", "exit", "stop", "reset"}
-YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "होय", "হ্যাঁ", "ஆம்", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "না", "இல்லை", "ಇಲ್ಲ"}
+YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "होय", "হ্যাঁ", "ஆம்", "ஆமாம்", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ", "बदलें", "बदला", "পরিবর্তন", "மாற்று"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "না", "নয়", "இல்லை", "வேண்டாம்", "ಇಲ್ಲ"}
 CMDS = {"buyer": {"status", "accept", "group", "help"},
         "leader": {"orders", "quote", "plan", "start", "pass", "rework", "risk", "progress", "checklist", "payout", "approve", "resolve", "accept", "join", "buyerrequests", "help"},
         "seller": {"tasks", "earnings", "done", "sample", "checklist", "accept", "decline", "approve", "dispute", "help", "lang", "language"}}
@@ -303,7 +303,7 @@ def _step_buyer_quote_confirm(u, phone, st, t, w, media):
     if answer in ("2", "no", "नहीं", "नही", "नाही", "नको", "না", "இல்லை"):
         _clear(phone)
         return i18n.t("buyer_request_cancelled", lang)
-    if answer not in ("1", "yes", "हाँ", "हो", "होय", "হ্যাঁ", "ஆம்"):
+    if answer not in ("1", "yes", "हाँ", "हां", "हो", "होय", "হ্যাঁ", "ஆம்", "ஆமாம்"):
         return _advance_buyer_quote(phone, data, lang)
     try:
         result = svc.buyer_quote(u, data)
@@ -380,10 +380,10 @@ def _buyer_request_confirmation(data, lang):
 def _step_buyer_request_confirm(u, phone, st, t, w, media):
     data, lang = st["data"], _buyer_lang(u)
     answer = buyer_bot.normalize_digits(t).strip()
-    if answer == "2":
+    if answer in ("2", "no", "नहीं", "नही", "नाही", "নয়", "இல்லை", "வேண்டாம்"):
         _clear(phone)
         return i18n.t("buyer_request_cancelled", lang)
-    if answer != "1":
+    if answer not in ("1", "yes", "हाँ", "हां", "हो", "होय", "হ্যাঁ", "ஆம்", "ஆமாம்"):
         return _buyer_request_confirmation(data, lang)
     request = svc.buyer_request_order_change(
         u, data["order_id"], data["kind"], data.get("message", ""),
@@ -398,14 +398,14 @@ def _step_buyer_request_confirm(u, phone, st, t, w, media):
 def _step_buyer_reminder_pref_confirm(u, phone, st, t, w, media):
     lang = _buyer_lang(u)
     answer = buyer_bot.normalize_digits(t).strip()
-    if answer == "1":
+    if answer in ("1", "yes"):
         result = svc.set_buyer_reminders(u, st["data"]["enabled"])
         _clear(phone)
         return i18n.t(
             "buyer_reminders_on" if result["enabled"] else "buyer_reminders_off",
             lang,
         )
-    if answer == "2":
+    if answer in ("2", "no", "change"):
         _clear(phone)
         return i18n.t("buyer_request_cancelled", lang)
     choice = i18n.t(
@@ -663,8 +663,20 @@ def _place(u, phone, d, group_id=None):
                f"✅ Order #{v['id']} for {d['buyer_name']} is recorded.\n\nHere is the price and delivery check (worked out by fixed calculations, not by AI):\n\n{block}\n\nThe group decides. What would you like to do?\n{_opts(opts)}")
 
 def _step_after_submit(u, phone, st, t, w, media):
-    d = st["data"]; k = _choose(d["opts"], t) if (t or "").strip().isdigit() else None
-    return _leader_do(u, phone, d, k, t) if k else "Please reply with a number from the list, or send MENU."
+    d = st["data"]; normalized = " ".join((t or "").strip().lower().split())
+    k = _choose(d["opts"], t)
+    if not k:
+        if any(phrase in normalized for phrase in ("send quote", "accept quote", "quote at suggested")):
+            k = "quote_auto" if "quote_auto" in d["opts"] else None
+        elif any(phrase in normalized for phrase in ("own price", "my price", "different price")):
+            k = "quote_own" if "quote_own" in d["opts"] else None
+        elif "later" in normalized:
+            k = "later" if "later" in d["opts"] else None
+    if k:
+        return _leader_do(u, phone, d, k, t)
+    return "Say the option you want: " + _opts(
+        [(key, key.replace("_", " ")) for key in d["opts"]]
+    )
 
 # ---------- leader: price actions on an order ----------
 def _leader_do(u, phone, d, k, t):
@@ -706,8 +718,8 @@ def _step_quote_price(u, phone, st, t, w, media):
 
 def _step_quote_confirm(u, phone, st, t, w, media):
     answer = (t or "").strip()
-    if answer == "1": return _quote(u, phone, st["data"]["oid"], st["data"]["price"])
-    if answer == "2": return _open(u, phone, st["data"]["oid"], "Okay, the quote was not sent.")
+    if answer.lower() in ("1", "yes"): return _quote(u, phone, st["data"]["oid"], st["data"]["price"])
+    if answer.lower() in ("2", "no", "change"): return _open(u, phone, st["data"]["oid"], "Okay, the quote was not sent.")
     return i18n.t("invalid_choice", u["lang"]) + "\n" + i18n.t(
         "quote_confirm", u["lang"], order=st["data"]["oid"],
         price=st["data"]["price"], total=st["data"]["total"])
@@ -844,19 +856,19 @@ def _step_review_act(u, phone, st, t, w, media):
 
 def _step_start_confirm(u, phone, st, t, w, media):
     oid = st["data"]["oid"]
-    if (t or "").strip() == "1":
+    if (t or "").strip().lower() in ("1", "yes"):
         svc.start(u, oid)
         return _open(u, phone, oid, "✅ Production started. Every member has received a task choice.")
-    if (t or "").strip() == "2": return _open(u, phone, oid, "Okay, production has not started.")
+    if (t or "").strip().lower() in ("2", "no", "change"): return _open(u, phone, oid, "Okay, production has not started.")
     return i18n.t("invalid_choice", u["lang"]) + "\n" + i18n.t(
         "start_confirm", u["lang"], order=oid, members=st["data"]["members"])
 
 def _step_payout_confirm(u, phone, st, t, w, media):
     oid = st["data"]["oid"]
-    if (t or "").strip() == "1":
+    if (t or "").strip().lower() in ("1", "yes"):
         proposal = svc.propose_payout(u, oid, None)
         return _open(u, phone, oid, f"✅ Payout proposal sent for member review. Total: ₹{proposal['payout']['total']}.")
-    if (t or "").strip() == "2": return _open(u, phone, oid, "Okay, the payout was not proposed.")
+    if (t or "").strip().lower() in ("2", "no", "change"): return _open(u, phone, oid, "Okay, the payout was not proposed.")
     preview = svc.payout_preview(u, oid)
     lines = "\n".join(f"{line['name']} — {i18n.stage(line['stage'], u['lang'])}: {line['accepted']} accepted, {line['pending']} rework, ₹{line['total_expected']}" for line in preview["lines"])
     return i18n.t("invalid_choice", u["lang"]) + "\n" + i18n.t(
@@ -864,10 +876,10 @@ def _step_payout_confirm(u, phone, st, t, w, media):
 
 def _step_payout_approve_confirm(u, phone, st, t, w, media):
     oid = st["data"]["oid"]
-    if (t or "").strip() == "1":
+    if (t or "").strip().lower() in ("1", "yes"):
         result = svc.approve_payout(u, oid)
         return _open(u, phone, oid, f"✅ Your approval is recorded. Order status: {i18n.status_label(result['status'], u['lang'])}.")
-    if (t or "").strip() == "2": return _open(u, phone, oid, "Okay, payout approval was not recorded.")
+    if (t or "").strip().lower() in ("2", "no", "change"): return _open(u, phone, oid, "Okay, payout approval was not recorded.")
     return i18n.t("invalid_choice", u["lang"])
 
 def _step_resolve_note(u, phone, st, t, w, media):
@@ -1057,20 +1069,78 @@ STEPS = {"menu": _step_menu, "leader_more": _step_leader_more, "buyer_name": _st
 FREE = {"buyer_name", "details", "missing", "edit", "work_issue", "earn_reason", "resolve_note", "work_sample"}     # steps where typed words are content, not commands
 
 ESCAPE = {"after_submit", "review_pick", "review_act", "check_pick", "work_menu", "work_order", "earn_act", "leader_more"}   # numbered-choice steps: a typed command still works
+VOICE_CONFIRMATION_STEPS = frozenset({
+    "confirm", "voice_confirm", "buyer_quote_confirm", "buyer_request_confirm",
+    "buyer_reminder_pref_confirm", "repeat_confirm", "quote_confirm",
+    "start_confirm", "payout_confirm", "payout_approve_confirm",
+})
+
+
+def confirmation_pending(phone):
+    state = _load(phone)
+    return bool(state and state.get("step") in VOICE_CONFIRMATION_STEPS)
+
+
+def _voice_escalation_group(user, data):
+    group_id = user.get("group_id") or user.get("preferred_group_id")
+    order_id = (data or {}).get("order_id") or (data or {}).get("oid") or (
+        data or {}
+    ).get("source_order_id")
+    if not order_id:
+        return group_id
+    try:
+        order_id = int(order_id)
+    except (TypeError, ValueError):
+        return group_id
+    with db.S() as session:
+        order = session.get(db.Order, order_id)
+        if not order:
+            return group_id
+        if user["role"] == "buyer" and order.buyer_id != user["id"]:
+            return group_id
+        if user["role"] in ("leader", "seller") and order.group_id != user.get("group_id"):
+            return group_id
+        return order.group_id
+
 
 def handle(u, phone, t, w, media):
     """Returns the reply, or None to let the typed-command handler answer (HELP, QUOTE 1, DONE 1 20 ... still work)."""
     role, st, word = u["role"], _load(phone), (w[0] if w else "")
     if role not in MENUS: return None
-    kind = (media or {}).get("kind")
+    media = media or {}
+    kind = media.get("kind")
     active = st and st.get("step")
-    if kind == "voice" and not (media or {}).get("voice_confirmed") and (
-            active not in ("buyer_name", "details", "missing", "edit") or _is_command(role, w)):
+    if (kind == "voice" and not media.get("voice_confirmed") and not u.get("voice_first")
+            and active not in VOICE_CONFIRMATION_STEPS and (
+            active not in ("buyer_name", "details", "missing", "edit") or _is_command(role, w))):
         prior_data = dict(st.get("data") or {}) if st else {}
         transcript = (t or "")[:300]
         return _go(phone, "voice_confirm", {"transcript": transcript, "prior_step": active,
                                              "prior_data": prior_data},
                    i18n.t("voice_confirmation", u["lang"], text=transcript))
+    if kind == "voice" and media.get("voice_first") and active in VOICE_CONFIRMATION_STEPS:
+        intent = voice.detect_intent(t, u["lang"])
+        if intent in ("yes", "no", "change"):
+            t, w = intent, [intent]
+            st["data"].pop("voice_unclear", None)
+            _save(phone, active, st["data"])
+        else:
+            data = dict(st.get("data") or {})
+            tries = int(data.get("voice_unclear", 0)) + 1
+            if tries == 1:
+                data["voice_unclear"] = tries
+                _save(phone, active, data)
+                return i18n.t("voice_unclear_once", u["lang"])
+            svc.handoff(
+                u, _voice_escalation_group(u, st["data"]),
+                "A member needs help with an unclear spoken confirmation. No action was confirmed.",
+            )
+            _clear(phone)
+            return i18n.t("voice_escalated", u["lang"])
+    elif kind == "voice" and media.get("voice_first"):
+        spoken_digit = voice.spoken_digit(t, u["lang"])
+        if spoken_digit is not None:
+            t, w, word = spoken_digit, [spoken_digit], spoken_digit
     if active == "expired": return _step_expired(u, phone, st, t, w, media)
     if role == "buyer" and active in (None, "menu"):
         intent = buyer_bot.detect_intent(t)

@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-import auth, bootstrap, bot, db, events, i18n, media as mediafetch, svc, voice
+import auth, bootstrap, bot, convo, db, events, i18n, media as mediafetch, notify, svc, voice
 
 log = logging.getLogger("sakhi")
 DEV = auth.DEV
@@ -302,7 +302,14 @@ def l_cancel(oid: int, b: dict, u=L): return svc.cancel(u, oid, b.get("reason", 
 @app.get("/api/leader/members")
 def l_members(u=L): return svc.members(u)
 @app.post("/api/leader/members")
-def l_add(b: dict, u=L): return svc.add_member(u, b.get("phone", ""), b.get("name", ""), b.get("skills", []), b.get("capacity", 0))
+def l_add(b: dict, u=L):
+    return svc.add_member(u, b.get("phone", ""), b.get("name", ""), b.get("skills", []),
+                          b.get("capacity", 0), b.get("language", "en"), b.get("voice_first", False))
+@app.put("/api/leader/members/{member_id}")
+def l_update_member(member_id: int, b: dict, u=L):
+    return svc.update_member_preferences(
+        u, member_id, language=b.get("language"), voice_first=b.get("voice_first"),
+    )
 @app.get("/api/leader/members/{member_id}/pay-explanation")
 def l_member_pay_explanation(member_id: int, order_id: int | None = None,
                              period: str | None = None, u=L):
@@ -409,7 +416,8 @@ async def whatsapp(request: Request):
     form = await request.form()
     if not _twilio_ok(request, form): return Response("forbidden", status_code=403)
     frm, text, sid, media, failed = form.get("From", ""), form.get("Body", ""), form.get("MessageSid"), None, None
-    voice_input, voice_limit_checked = False, False
+    voice_input, voice_limit_checked, voice_limit_allowed, voice_error_reply = False, False, None, None
+    voice_asr_unclear = False
     preferred_language = bot.language_for_sender(frm)
     if int(form.get("NumMedia", 0) or 0):
         url, ctype = form.get("MediaUrl0"), form.get("MediaContentType0", "")
@@ -423,43 +431,95 @@ async def whatsapp(request: Request):
         elif ctype.startswith("audio/") or ctype in ("application/ogg", "video/ogg"):
             voice_input = True
             media = {"kind": "voice", "ctype": ctype}
-            if not text and preferred_language:
+            if not text:
                 try:
                     voice_limit_checked = True
-                    if not voice.allow_voice_request(frm):
-                        failed = i18n.t("voice_failed", preferred_language)
+                    voice_limit_allowed = voice.allow_voice_request(frm)
+                    if not voice_limit_allowed:
+                        voice_error_reply = i18n.t("voice_failed", preferred_language or "en")
+                    elif preferred_language is None and not bot.voice_first_for_sender(frm):
+                        pass
                     else:
-                        result = await voice.transcribe_with_confidence(url, ctype, preferred_language)
+                        if bot.language_choice_pending(frm):
+                            result = await voice.transcribe_language_choice(url, ctype)
+                            if result and result.text:
+                                text = voice.spoken_language_code(result.text) or result.text
+                        else:
+                            result = await voice.transcribe_with_confidence(
+                                url, ctype, preferred_language or "en"
+                            )
                         if not result or not result.text or (
                                 result.confidence is not None and result.confidence <
                                 float(os.getenv("ASR_MIN_CONFIDENCE", "0.35"))):
-                            failed = i18n.t("voice_repeat", preferred_language)
+                            voice_error_reply = i18n.t("voice_repeat", preferred_language or "en")
+                            voice_asr_unclear = True
                         else:
                             text = result.text
                 finally:
                     await voice.delete_twilio_media(url)
-            elif not text:
-                await voice.delete_twilio_media(url)
             else:
                 await voice.delete_twilio_media(url)
             media["transcript"] = text if not failed else ""
         else: failed = "Sorry, I can read text, voice notes, photos and PDF files only."
-    reply = failed if failed else await asyncio.to_thread(bot.handle, frm, text, sid, media)
+    voice_first_reply = voice_input or bot.voice_first_for_sender(frm)
+    if failed:
+        reply = failed
+    elif voice_error_reply and voice_first_reply:
+        if (voice_asr_unclear and voice_input
+                and convo.confirmation_pending(auth.norm(frm))):
+            reply = await asyncio.to_thread(
+                bot.handle, frm, "", sid,
+                {"kind": "voice", "voice_confirmed": True},
+            )
+        else:
+            reply = voice_error_reply
+    else:
+        reply = await asyncio.to_thread(bot.handle, frm, text, sid, media)
     audio_url = None
     spoken_text = getattr(reply, "voice_text", None) if reply else None
-    should_speak = reply and not failed and preferred_language and (
-        voice_input or spoken_text or bot._pay_slip_request(text)
+    should_speak = reply and (
+        voice_first_reply or (
+            not failed and preferred_language and
+            (voice_input or spoken_text or bot._pay_slip_request(text))
+        )
     )
+    language = bot.language_for_sender(frm) or preferred_language or "en"
+    audio_text = None
     if should_speak:
-        language = preferred_language or "en"
         if not voice_limit_checked:
-            voice_limit_checked = voice.allow_voice_request(frm)
-        if voice_limit_checked:
-            audio_url = await voice.create_public_audio_url(spoken_text or reply, language)
+            voice_limit_allowed = voice.allow_voice_request(frm)
+            voice_limit_checked = True
+        if voice_limit_allowed:
+            audio_text = voice.speakable_text(spoken_text or reply, language)
+            audio_text = voice.shorten_reply(audio_text, limit=250)
+            try:
+                audio_url = await voice.create_public_audio_url(audio_text, language)
+            except Exception as error:
+                log.warning("Voice reply audio creation failed (%s)", type(error).__name__)
+            if voice_first_reply and not audio_url:
+                log.warning("Voice-first audio unavailable; using text fallback")
+                bot.flag_voice_tts_unavailable(frm, language)
+        elif voice_first_reply:
+            log.warning("Voice-first audio rate limit reached; using text fallback")
+    audio_sent = False
+    if voice_first_reply and audio_url:
+        try:
+            audio_sent = await notify.send_voice_reply(frm, audio_url)
+        except Exception as error:
+            log.warning("Voice reply media send failed (%s)", type(error).__name__)
+        if not audio_sent:
+            log.warning("Voice-first audio send failed; using text fallback")
+    if audio_sent and voice_first_reply and audio_text:
+        bot.record_voice_reply(
+            frm, audio_text, replay=getattr(reply, "voice_replay", False),
+        )
     message_xml = ""
     if reply:
-        body = f"<Body>{escape(reply)}</Body>"
-        attachment = f"<Media>{escape(audio_url)}</Media>" if audio_url else ""
+        body = "" if voice_first_reply and audio_sent else f"<Body>{escape(reply)}</Body>"
+        attachment = (
+            f"<Media>{escape(audio_url)}</Media>"
+            if audio_url and not voice_first_reply else ""
+        )
         message_xml = f"<Message>{body}{attachment}</Message>"
     return Response(f"<Response>{message_xml}</Response>", media_type="application/xml")
 

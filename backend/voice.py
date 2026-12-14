@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import defaultdict, deque
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -115,6 +116,30 @@ async def transcribe(media_url, content_type, language="en"):
     return result.text if result else None
 
 
+async def transcribe_language_choice(media_url, content_type):
+    downloaded = await _download_twilio_media(media_url, content_type)
+    if not downloaded:
+        return None
+    try:
+        wav = await asyncio.to_thread(_convert_to_wav, downloaded[0], downloaded[1])
+    except (OSError, subprocess.SubprocessError) as error:
+        log.warning("Voice conversion failed (%s)", type(error).__name__)
+        return None
+
+    best = None
+    for language in i18n.LANGUAGE_CODES:
+        result = await language_service.service.asr(wav, language, "wav")
+        if not result or not result.text:
+            continue
+        if spoken_language_code(result.text):
+            return result
+        if best is None or (
+                result.confidence is not None
+                and (best.confidence is None or result.confidence > best.confidence)):
+            best = result
+    return best
+
+
 async def delete_twilio_media(media_url):
     credentials = _twilio_credentials()
     if not credentials or not _valid_twilio_url(media_url):
@@ -201,6 +226,101 @@ def normalize_tts_text(text, language):
         pattern = re.compile(r"\b(" + "|".join(re.escape(key) for key in abbreviations) + r")\b", re.I)
         normalized = pattern.sub(lambda match: abbreviations[match.group(1).lower()], normalized)
     return " ".join(normalized.split())
+
+
+def detect_intent(text, language):
+    normalized_language = "hi" if language == "hing" else language
+    phrase_text = _normalize_intent_phrase(text)
+    intents = i18n.LANGUAGE_CONFIG.get("voice_intents", {})
+    for intent in ("change_language", "again", "yes", "no", "change"):
+        phrases = intents.get(intent, {}).get(normalized_language, [])
+        for phrase in phrases:
+            candidate = _normalize_intent_phrase(phrase)
+            if candidate and (phrase_text == candidate or f" {candidate} " in f" {phrase_text} "):
+                return intent
+    return None
+
+
+def _normalize_intent_phrase(text):
+    normalized = unicodedata.normalize("NFC", str(text or "").casefold())
+    characters = []
+    for character in normalized:
+        category = unicodedata.category(character)[0]
+        characters.append(character if category in ("L", "M", "N") or character.isspace() else " ")
+    return " ".join("".join(characters).split())
+
+
+def spoken_language_code(text):
+    normalized = _normalize_intent_phrase(text)
+    aliases = sorted(i18n.LANGS.items(), key=lambda item: len(item[0]), reverse=True)
+    for alias, code in aliases:
+        candidate = _normalize_intent_phrase(alias)
+        if candidate and (
+                normalized == candidate or f" {candidate} " in f" {normalized} "):
+            if code in i18n.LANGUAGE_CODES:
+                return code
+    for language in i18n.LANGUAGE_CODES:
+        digit = spoken_digit(normalized, language)
+        if digit and 1 <= int(digit) <= len(i18n.LANGUAGE_CODES):
+            return i18n.LANGUAGE_CODES[int(digit) - 1]
+    return None
+
+
+def spoken_digit(text, language):
+    normalized = _normalize_intent_phrase(text)
+    if normalized in {str(number) for number in range(10)}:
+        return normalized
+    code = "hi" if language == "hing" else language
+    entry = next((item for item in i18n.LANGUAGE_CONFIG["languages"]
+                  if item["code"] == code), None)
+    if entry:
+        for number, word in enumerate(entry["numbers"]["small"][:10]):
+            if normalized == _normalize_intent_phrase(word):
+                return str(number)
+    return None
+
+
+def speakable_text(text, language):
+    """Turn text-only choices into concise prompts that work over audio."""
+    lines = str(text or "").splitlines()
+    options = []
+    remaining = []
+    for line in lines:
+        match = re.match(r"^\s*\d+[.)]\s*(.+?)\s*$", line)
+        if match:
+            options.append(match.group(1))
+        else:
+            remaining.append(line.strip())
+    if options:
+        lead = " ".join(part for part in remaining if part)
+        lead = re.sub(r"(?i)\bplease\s+reply\s+with\b:?", "", lead)
+        choice_prompt = i18n.t("voice_choose", language)
+        text = " ".join(part for part in (lead, choice_prompt, "; ".join(options)) if part)
+    else:
+        text = "\n".join(remaining)
+    text = re.sub(r"(?i)\breply with\b", "say", text)
+    text = re.sub(r"(?i)\breply\b|\btype\b|\bwrite\b|\bsend\b", "say", text)
+    text = text.replace("लिखें", "बोलें").replace("लिखा", "बोलें")
+    text = text.replace("लिहा", "बोला").replace("টাইপ করুন", "বলুন")
+    text = text.replace("தட்டச்சு செய்யவும்", "சொல்லவும்")
+    return " ".join(text.split())
+
+
+def shorten_reply(text, limit=MAX_TTS_CHARS):
+    normalized = " ".join(str(text or "").split())
+    if len(normalized) <= limit:
+        return normalized
+    sentences = re.split(r"(?<=[.!?।])\s+", normalized)
+    short = ""
+    for sentence in sentences:
+        candidate = " ".join(part for part in (short, sentence) if part)
+        if len(candidate) > limit:
+            break
+        short = candidate
+    if short:
+        return short
+    truncated = normalized[:limit].rsplit(" ", 1)[0].rstrip(" ,;:")
+    return truncated
 
 
 def _tts_cache_dir():
