@@ -21,6 +21,94 @@ details summary { min-height: 36px; cursor: pointer; }
 .catalogue-price strong { font-size:22px; }
 
 @media (max-width:700px) {
+  header {
+    flex-wrap:wrap;
+    min-height:64px;
+  }
+  header span { flex:1 1 calc(100% - 110px); }
+  header .language-switch { margin-left:auto; }
+  header .language-switch select { max-width:96px; }
   .catalogue-heading { display:grid; }
   .cart-summary { width:100%; min-width:0; }
+}
+
+.buyer-kpis { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+.buyer-panel { min-width:0; }
+.buyer-order-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; }
+.buyer-order { min-height:220px; }
+.buyer-progress { height:8px; margin:10px 0 6px; overflow:hidden; border-radius:999px; background:var(--neutral-bg); }
+.buyer-progress span { display:block; height:100%; border-radius:999px; background:var(--accent); }
+.buyer-form-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.buyer-form .field { display:grid; gap:6px; }
+.buyer-form textarea, .buyer-form input, .buyer-form select { width:100%; }
+.buyer-group-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
+.buyer-group { min-height:180px; }
+.payment-plan { margin-top:14px; padding-top:10px; border-top:1px solid var(--border); }
+.payment-plan h4 { margin:6px 0; }
+.payment-plan button { margin:6px 6px 0 0; }
+
+@media (min-width:1100px) {
+  main { grid-template-columns:minmax(0,1fr) !important; }
+  main > #buyer-dashboard { grid-column:1/-1; }
+  #buyer-dashboard {
+    display:grid;
+    grid-template-columns:230px minmax(0,1fr);
+    grid-template-areas:"heading heading" "offline offline" "tabs panel";
+    align-items:start;
+    gap:18px 24px;
+  }
+  #buyer-dashboard > .dashboard-heading { grid-area:heading; }
+  #buyer-dashboard > .offline-banner { grid-area:offline; }
+  #buyer-dashboard > .dashboard-tabs {
+    grid-area:tabs;
+    position:sticky;
+    top:76px;
+    display:flex;
+    flex-direction:column;
+    align-items:stretch;
+  }
+  #buyer-dashboard > .dashboard-tabs [role="tab"] {
+    justify-content:flex-start;
+    width:100%;
+  }
+  #buyer-panel { grid-area:panel; }
+  #buyer-panel.buyer-home-panel {
+    display:grid;
+    grid-template-columns:minmax(0,1.45fr) minmax(280px,.55fr);
+    align-content:start;
+    gap:16px;
+  }
+  #buyer-panel.buyer-home-panel > .buyer-kpis { grid-column:1/-1; }
+  #buyer-panel.buyer-home-panel > .card:nth-of-type(2) { grid-column:1; }
+  #buyer-panel.buyer-home-panel > .card:nth-of-type(3) { grid-column:2; grid-row:2/span 2; }
+  #buyer-panel.buyer-home-panel > .card:nth-of-type(4) { grid-column:1; }
+}
+
+@media (max-width:700px) {
+  #buyer-dashboard { display:block; }
+  #buyer-dashboard > .dashboard-heading { align-items:center; }
+  #buyer-dashboard > .dashboard-heading h1 { font-size:26px; }
+  #buyer-live { max-width:120px; white-space:normal; }
+  #buyer-dashboard > .dashboard-tabs {
+    position:fixed;
+    z-index:20;
+    right:10px;
+    bottom:10px;
+    left:10px;
+    width:calc(100vw - 20px);
+  }
+  #buyer-panel { padding-bottom:82px; }
+  .buyer-kpis { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+  .buyer-kpis .kpi { min-height:96px; padding:10px; }
+  .buyer-kpis .kpi strong { font-size:22px; }
+  .buyer-kpis .kpi span { font-size:12px; line-height:1.25; }
+  .buyer-order-list { grid-template-columns:1fr; }
+  .buyer-form-grid { grid-template-columns:1fr; }
+  .buyer-dashboard .dashboard-heading { gap:8px; }
+  .decision-row { align-items:flex-start; }
+  .catalogue-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .catalogue-card { padding:10px; }
+  .catalogue-card img { height:130px; }
+  .catalogue-card h3 { font-size:16px; }
+  .catalogue-card .field input { min-width:0; }
 }
