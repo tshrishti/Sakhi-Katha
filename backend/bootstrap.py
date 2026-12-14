@@ -18,6 +18,13 @@ def _ensure_demo_data(s, g):
         ("cloth_bag", "Handmade Cloth Bag", "Reusable cotton bag, handmade by the group.", "bag", 78, "/assets/cloth-bag.svg"),
         ("kurta", "Cotton Kurta", "Comfortable printed cotton kurta in custom colours.", "piece", 245, "/assets/cotton-kurta.svg"),
         ("cushion_cover", "Embroidered Cushion Cover", "Hand-finished cushion cover for homes and gifting.", "piece", 180, "/assets/cushion-cover.svg"),
+        ("tote_bag", "Canvas Tote Bag", "Strong everyday tote with reinforced handles.", "piece", 220, "/assets/tote-bag.jpg"),
+        ("cotton_shirt", "Cotton Shirt", "Comfortable everyday shirt available in group-selected colours.", "piece", 320, "/assets/cotton-shirt.jpg"),
+        ("pillow_cover", "Printed Pillow Cover", "Soft decorative pillow cover for home and gifting.", "piece", 150, "/assets/pillow-cover.jpg"),
+        ("apron", "Kitchen Apron", "Reusable cotton apron for kitchens, cafes and workshops.", "piece", 195, "/assets/apron.jpg"),
+        ("pouch", "Zip Utility Pouch", "Compact handmade pouch for accessories and everyday use.", "piece", 125, "/assets/pouch.jpg"),
+        ("tablecloth", "Cotton Tablecloth", "Table cloth with a clean handmade finish.", "piece", 420, "/assets/tablecloth.jpg"),
+        ("saree", "Printed Saree", "Light printed saree available in selected colours and patterns.", "piece", 650, "/assets/saree.jpg"),
     ]
     for key, name, description, unit, price, image_url in catalogue:
         item = s.scalars(select(db.CatalogueItem).where(db.CatalogueItem.key == key)).first()
