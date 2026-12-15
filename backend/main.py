@@ -545,9 +545,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                             result = await voice.transcribe_with_confidence(
                                 url, ctype, "auto"
                             )
-                        if not result or not result.text or (
-                                result.confidence is not None and result.confidence <
-                                float(os.getenv("ASR_MIN_CONFIDENCE", "0.20"))):
+                        if not result or not result.text:
                             voice_error_reply = i18n.t("voice_repeat", preferred_language or "en")
                             voice_asr_unclear = True
                         else:

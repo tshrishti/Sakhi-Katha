@@ -730,12 +730,12 @@ def test_unrecognized_voice_confirmation_escalates_without_writing(
         assert session.get(db.ChatState, BUYER).step is None
 
 
-def test_whatsapp_low_confidence_voice_falls_back_to_typing(monkeypatch, world):
+def test_whatsapp_low_confidence_voice_text_is_still_processed(monkeypatch, world):
     import language_service
     import voice
 
     async def uncertain(*args, **kwargs):
-        return language_service.ASRResult("accept order 1", 0.1)
+        return language_service.ASRResult("how many orders are pending", 0.1)
 
     async def deleted(*args, **kwargs):
         return True
@@ -747,8 +747,8 @@ def test_whatsapp_low_confidence_voice_falls_back_to_typing(monkeypatch, world):
         "NumMedia": "1", "MediaUrl0": "https://api.twilio.com/2010-04-01/Accounts/AC/Messages/SM/Media/ME",
         "MediaContentType0": "audio/ogg",
     })
-    assert "repeat it or type" in response.text
-    assert svc.my_orders({"id": 2, "role": "buyer"}) == []
+    assert "pending orders" in response.text
+    assert "repeat it or type" not in response.text
 
 def test_sample_review_photo_privacy_and_one_pending_at_a_time(world):
     start_order()
