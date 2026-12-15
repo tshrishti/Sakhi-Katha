@@ -305,6 +305,23 @@ def test_officer_sees_aggregates_only(world):
     csv = o.get("/api/officer/export.csv").text
     assert "+91" not in csv and "Lakshmi" not in csv and "Test Buyer" not in csv and "Test SHG" not in csv
 
+def test_whatsapp_natural_question_uses_grounded_llm_fallback(monkeypatch, world):
+    place()
+    seen = {}
+
+    def fake_answer(question, language, role, context):
+        seen.update(question=question, language=language, role=role, context=context)
+        return "One order is pending." if language == "en" else "एक ऑर्डर पेंडिंग है।"
+
+    monkeypatch.setattr(bot.llm, "answer_question", fake_answer)
+
+    response = bot.handle("whatsapp:" + BUYER, "Which orders are still waiting?")
+
+    assert str(response) == "One order is pending."
+    assert seen["role"] == "buyer"
+    assert seen["context"]["orders"]
+
+
 def test_whatsapp_bot_roles_and_idempotency(world):
     assert "Choose your language" in bot.handle("whatsapp:+911234567890", "hi")          # OPEN_REGISTRATION=1: a new number starts registration
     assert "What would you like to do?" in bot.handle("whatsapp:" + BUYER, "hi", "SM1")
@@ -312,6 +329,8 @@ def test_whatsapp_bot_roles_and_idempotency(world):
     place()
     assert "Quote Rs 85" in bot.handle("whatsapp:" + LEADER, "quote 1")
     assert "No earnings" in bot.handle("whatsapp:" + SELLER, "earnings")
+    assert "1 pending orders" in bot.handle("whatsapp:" + BUYER, "how many orders are pending?")
+    assert "pending orders" in bot.handle("whatsapp:" + LEADER, "how many orders are pending?")
     c = TestClient(world.app)
     f = {"From": "whatsapp:" + BUYER, "Body": "status", "MessageSid": "SM2"}
     assert "#1" in c.post("/whatsapp", data=f).text

@@ -99,6 +99,44 @@ def extract_details(parts, today=None):
     o, un = _rules(parts); o, un = _finish(o, un, today)
     return {"order": o, "unclear": un, "source": "rules"}
 
+
+def answer_question(question, language, role, context):
+    """Answer a natural-language question using only caller-authorized live context."""
+    key = os.getenv("GROQ_API_KEY")
+    if not key or not str(question or "").strip():
+        return None
+    system = (
+        "You are a factual assistant for a logged-in WhatsApp user. "
+        "Answer only from the supplied JSON context. Never invent numbers, names, statuses, "
+        "payments, or dates. If the context does not contain the answer, say that the information "
+        "is not available and suggest using the dashboard or asking the authorized person. "
+        "Never instruct the user to perform an action outside the app. "
+        f"Reply in this language code: {language}. Keep the answer short and practical."
+    )
+    try:
+        response = httpx.post(
+            "https://api.groq.com/openai/v1/chat/completions",
+            timeout=20,
+            headers={"Authorization": f"Bearer {key}"},
+            json={
+                "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                "temperature": 0,
+                "messages": [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": json.dumps({
+                        "role": role,
+                        "question": str(question)[:500],
+                        "context": context,
+                    }, ensure_ascii=False)},
+                ],
+            },
+        )
+        response.raise_for_status()
+        answer = response.json()["choices"][0]["message"]["content"]
+        return str(answer).strip()[:1000] or None
+    except Exception:
+        return None
+
 def read_image(data_url):
     """Handwritten or printed order photo -> plain text with a Groq vision model. None if it could not be read (we then say so)."""
     key = os.getenv("GROQ_API_KEY")

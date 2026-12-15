@@ -3,7 +3,7 @@ Like MaaSakhi: short messages, the number identifies the user, language is chose
 Unknown numbers get nothing unless OPEN_REGISTRATION=1 (then they register themselves like in MaaSakhi); otherwise the leader adds members."""
 import logging, time
 from sqlalchemy import select
-import auth, bootstrap, convo, db, i18n, svc, voice
+import auth, bootstrap, convo, db, i18n, llm, svc, voice
 import pay_explainer
 
 SEEN, PREF, ONB = set(), {}, {}
@@ -200,6 +200,129 @@ def _fmt(v):
     extra = f" {v['progress_pct']}% of work done" if v.get("progress_pct") and v["status"] == "in_production" else ""
     return f"#{v['id']} {v['order']['qty']} pcs Rs {v['order']['offered_price']} [{_st(v)}]" + (f" quote Rs {v['quote']}" if v.get("quote") else "") + extra
 def _mine(u, oid): return next((x for x in svc.my_orders(u) if x["id"] == oid), None)
+
+
+def _pending_orders_request(text):
+    normalized = " ".join((text or "").casefold().split())
+    return (
+        "pending" in normalized
+        and ("order" in normalized or "orders" in normalized)
+        and any(word in normalized for word in (
+            "how many", "count", "pending", "left", "remaining",
+        ))
+    ) or any(phrase in normalized for phrase in (
+        "कितने ऑर्डर पेंडिंग", "कितने ऑर्डर बाकी",
+        "कितने ऑर्डर लंबित", "pending orders kitne",
+        "kitne orders pending", "kitne order pending",
+    ))
+
+
+def _pending_orders_reply(u):
+    if u["role"] == "buyer":
+        rows = svc.buyer_orders(u)
+        terminal = {"closed", "cancelled"}
+        count = sum(1 for row in rows if row.get("status") not in terminal)
+    elif u["role"] == "seller":
+        tasks = svc.tasks(u)
+        terminal = {"settled", "closed", "cancelled"}
+        count = len({
+            task.get("order_id")
+            for task in tasks
+            if task.get("order_id") is not None and task.get("status") not in terminal
+        })
+    else:
+        rows = svc.my_orders(u)
+        terminal = {"closed", "cancelled"}
+        count = sum(1 for row in rows if row.get("status") not in terminal)
+
+    language = u.get("lang") or "en"
+    if language == "hi":
+        return BotMessage(
+            f"आपके {count} ऑर्डर पेंडिंग हैं।" if count else "अभी कोई पेंडिंग ऑर्डर नहीं है।"
+        )
+    if language == "hing":
+        return BotMessage(
+            f"Aapke {count} orders pending hain." if count else "Abhi koi pending order nahi hai."
+        )
+    if language == "mr":
+        return BotMessage(
+            f"आपले {count} ऑर्डर प्रलंबित आहेत." if count else "सध्या कोणतेही प्रलंबित ऑर्डर नाही."
+        )
+    if language == "bn":
+        return BotMessage(
+            f"আপনার {count}টি অর্ডার বাকি আছে।" if count else "এখন কোনো পেন্ডিং অর্ডার নেই।"
+        )
+    if language == "ta":
+        return BotMessage(
+            f"உங்களிடம் {count} ஆர்டர்கள் நிலுவையில் உள்ளன." if count else "நிலுவையில் எந்த ஆர்டரும் இல்லை."
+        )
+    return BotMessage(
+        f"You have {count} pending orders." if count else "You have no pending orders."
+    )
+
+
+def _question_request(text):
+    normalized = " ".join((text or "").casefold().split())
+    if "?" in str(text or ""):
+        return True
+    return any(normalized.startswith(prefix) for prefix in (
+        "how ", "what ", "which ", "where ", "when ", "why ", "who ", "can ",
+        "could ", "do ", "does ", "is ", "are ",
+        "क्या ", "कितना ", "कितने ", "कौन ", "कहां ", "कहाँ ", "कब ", "क्यों ",
+        "मेरा ", "मेरी ", "मेरे ", "my ", "tell me ", "show me ",
+    ))
+
+
+def _grounded_question_context(u):
+    if u["role"] == "buyer":
+        rows = svc.buyer_orders(u)
+        return {"orders": [
+            {
+                "id": row["id"],
+                "status": row["status"],
+                "product": (row.get("order") or {}).get("product"),
+                "quantity": (row.get("order") or {}).get("qty"),
+                "quote": row.get("quote"),
+                "delivery": row.get("delivery") or {},
+            }
+            for row in rows[:30]
+        ]}
+    if u["role"] == "seller":
+        tasks = svc.tasks(u)
+        earnings = svc.earnings(u)
+        return {
+            "tasks": [
+                {
+                    "order_id": row.get("order_id"),
+                    "stage": row.get("stage"),
+                    "status": row.get("status"),
+                    "units": row.get("units"),
+                    "done": row.get("done"),
+                }
+                for row in tasks[:30]
+            ],
+            "earnings": [
+                {
+                    "order_id": row.get("order_id"),
+                    "explain": row.get("explain"),
+                    "status": row.get("status"),
+                }
+                for row in earnings[:30]
+            ],
+        }
+    rows = svc.my_orders(u)
+    return {"orders": [
+        {
+            "id": row["id"],
+            "status": row["status"],
+            "product": (row.get("order") or {}).get("product"),
+            "quantity": (row.get("order") or {}).get("qty"),
+            "quote": row.get("quote"),
+            "delivery": row.get("delivery") or {},
+            "progress_pct": row.get("progress_pct"),
+        }
+        for row in rows[:30]
+    ]}
 
 
 def _pay_slip_request(text):
@@ -778,6 +901,8 @@ def handle(sender, text, msg_id=None, media=None):
     w = t.lower().split()
     voice_first = bool(u["voice_first"] or media.get("kind") == "voice")
     media["voice_first"] = voice_first
+    if _pending_orders_request(t):
+        return _pending_orders_reply(u)
     intent = voice.detect_intent(t, u["lang"]) if voice_first else None
     if intent == "again":
         return _repeat_voice_reply(phone, u["lang"])
@@ -793,6 +918,15 @@ def handle(sender, text, msg_id=None, media=None):
         digit = voice.spoken_digit(t, u["lang"])
         if digit is not None:
             t, w = digit, [digit]
+    if _question_request(t):
+        answer = llm.answer_question(
+            t,
+            u["lang"],
+            u["role"],
+            _grounded_question_context(u),
+        )
+        if answer:
+            return BotMessage(answer, voice_text=answer)
     if (media.get("kind") == "voice" and not u["voice_first"]
             and not media.get("voice_confirmed")):
         try:
