@@ -182,6 +182,10 @@ class GroqFallbackProvider:
             "model": os.getenv("GROQ_STT_MODEL", "whisper-large-v3"),
             "response_format": "verbose_json",
             "temperature": "0",
+            "prompt": (
+                "User may speak English, Hindi, Hinglish, Marathi, Bengali, or Tamil. "
+                "Common questions include earnings, pending orders, work tasks, and payment status."
+            ),
         }
         if language and language != "auto":
             data["language"] = _bhashini_code(language)
@@ -196,6 +200,14 @@ class GroqFallbackProvider:
         if response.status_code >= 400:
             raise ProviderError(f"Fallback ASR failed ({response.status_code})")
         payload = response.json()
+        text = str(payload.get("text") or "").strip()
+        if not text:
+            segments = payload.get("segments") or []
+            text = " ".join(
+                str(segment.get("text") or "").strip()
+                for segment in segments
+                if isinstance(segment, dict)
+            ).strip()
         confidence = payload.get("confidence")
         try:
             confidence = float(confidence) if confidence is not None else None
@@ -204,7 +216,7 @@ class GroqFallbackProvider:
         detected = str(payload.get("language") or "").strip().lower()
         if detected not in i18n.LANGUAGE_CODES:
             detected = i18n.LANGUAGE_ALIASES.get(detected, detected if detected in i18n.LANGUAGE_CODES else None)
-        return ASRResult(str(payload.get("text") or "").strip(), confidence, detected)
+        return ASRResult(text, confidence, detected)
 
     async def translate(self, text: str, source_language: str, target_language: str) -> str | None:
         return None

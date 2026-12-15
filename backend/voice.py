@@ -54,7 +54,12 @@ def _twilio_credentials():
 
 def _valid_twilio_url(url):
     parsed = urlsplit(str(url or ""))
-    return parsed.scheme == "https" and parsed.hostname in ALLOWED_MEDIA_HOSTS
+    hostname = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and (
+        hostname in ALLOWED_MEDIA_HOSTS
+        or hostname.endswith(".api.twilio.com")
+        or hostname.endswith(".twiliocdn.com")
+    )
 
 
 async def _download_twilio_media(url, content_type):
@@ -67,7 +72,7 @@ async def _download_twilio_media(url, content_type):
                 timeout=httpx.Timeout(timeout, connect=min(timeout, 5)), follow_redirects=True) as client:
             async with client.stream("GET", url, auth=credentials) as response:
                 response.raise_for_status()
-                if urlsplit(str(response.url)).hostname not in ALLOWED_MEDIA_HOSTS:
+                if not _valid_twilio_url(str(response.url)):
                     return None
                 size = int(response.headers.get("content-length", "0") or "0")
                 if size > MAX_AUDIO_BYTES:
