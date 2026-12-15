@@ -221,6 +221,13 @@ def test_groq_auto_asr_detects_language_without_forcing_a_language(monkeypatch):
     assert requests[0][1]["data"]["response_format"] == "verbose_json"
 
 
+def test_hindi_earnings_voice_phrase_is_recognized():
+    import pay_explainer
+
+    assert pay_explainer.detect_intent("मेरी कमाई कितनी हुई") is True
+    assert pay_explainer.detect_intent("meri kamai kitni hui") is True
+
+
 def test_tts_amounts_and_abbreviations_are_spoken_in_the_selected_language():
     assert voice.normalize_tts_text("Total: ₹450 for 2 pcs.", "en") == (
         "Total: four hundred fifty rupees for 2 pieces."

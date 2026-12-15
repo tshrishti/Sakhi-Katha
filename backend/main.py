@@ -547,7 +547,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                             )
                         if not result or not result.text or (
                                 result.confidence is not None and result.confidence <
-                                float(os.getenv("ASR_MIN_CONFIDENCE", "0.35"))):
+                                float(os.getenv("ASR_MIN_CONFIDENCE", "0.20"))):
                             voice_error_reply = i18n.t("voice_repeat", preferred_language or "en")
                             voice_asr_unclear = True
                         else:
@@ -572,6 +572,16 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
         else:
             reply = voice_error_reply
     else:
+        if voice_input and detected_language:
+            phone = auth.norm(frm)
+            with db.S() as session:
+                user = session.scalars(select(db.User).where(
+                    db.User.phone == phone, db.User.active == True
+                )).first()
+                if user:
+                    user.lang = detected_language
+                    user.preferred_language = detected_language
+                    session.commit()
         reply = await asyncio.to_thread(bot.handle, frm, text, sid, media)
     if voice_input and reply and detected_language:
         target_language = detected_language if detected_language in i18n.LANGUAGE_CODES else (

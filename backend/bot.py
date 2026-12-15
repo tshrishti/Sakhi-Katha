@@ -205,7 +205,7 @@ def _mine(u, oid): return next((x for x in svc.my_orders(u) if x["id"] == oid), 
 def _pay_slip_request(text):
     normalized = " ".join((text or "").lower().split())
     return pay_explainer.detect_intent(text) or any(term in normalized for term in (
-        "earnings", "kitna", "kamaya", "paise", "earned", "कमाई", "कमाया",
+        "earnings", "kitna", "kamaya", "kamai", "paise", "earned", "कमाई", "कमाया", "कितनी",
         "hear this again", "फिर से सुनें", "पुन्हा ऐका", "আবার শুনুন", "மீண்டும் கேளுங்கள்",
     ))
 
