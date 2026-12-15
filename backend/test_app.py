@@ -26,12 +26,12 @@ def test_login_rbac_and_no_enumeration(world):
     assert b.get("/api/me").json()["role"] == "buyer"
     for path in ("/api/leader/orders", "/api/seller/tasks", "/api/officer/summary"): assert b.get(path).status_code == 403
 
-def test_otp_rate_limit_and_single_use(world):
+def test_otp_requests_unlimited_and_codes_single_use(world):
     c = TestClient(world.app)
-    codes = [c.post("/api/auth/request-otp", json={"phone": BUYER}).json()["dev_code"] for _ in range(5)]
-    assert c.post("/api/auth/request-otp", json={"phone": BUYER}).status_code == 429
+    codes = [c.post("/api/auth/request-otp", json={"phone": BUYER}).json()["dev_code"] for _ in range(10)]
     assert c.post("/api/auth/verify", json={"phone": BUYER, "code": codes[-1]}).status_code == 200
     assert c.post("/api/auth/verify", json={"phone": BUYER, "code": codes[-1]}).status_code == 401
+    assert c.post("/api/auth/request-otp", json={"phone": BUYER}).status_code == 200
 
 def test_otp_delivery_failure_is_reported(world, monkeypatch):
     import notify

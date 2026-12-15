@@ -61,8 +61,6 @@ def request_otp(phone):
         if not u: return {"sent": True}                       # same answer for unknown numbers: no account enumeration
         o = s.get(db.Otp, phone)
         if not o: o = db.Otp(phone=phone, sent=0, window_start=now, attempts=0); s.add(o)
-        if now - o.window_start > 3600: o.window_start, o.sent = now, 0
-        if o.sent >= 5: raise HTTPException(429, "Too many codes requested. Try again later.")
         code = f"{secrets.randbelow(10**6):06d}"
         o.code_hash, o.expires, o.attempts = _h(code), now + 300, 0
         s.commit()
@@ -74,11 +72,6 @@ def request_otp(phone):
                 o.expires = 0
                 s.commit()
         raise HTTPException(503, "The sign-in code could not be sent by WhatsApp. Please try again.")
-    with db.S() as s:
-        o = s.get(db.Otp, phone)
-        if o:
-            o.sent += 1
-            s.commit()
     return {"sent": True, **({"dev_code": code} if DEV else {})}
 
 def verify_officer_credentials(username, password):
@@ -100,10 +93,10 @@ def verify_otp(phone, code):
     phone, now = norm(phone), time.time()
     with db.S() as s:
         o = s.get(db.Otp, phone)
-        if not o or o.expires < now or o.attempts >= 5: raise HTTPException(401, "Invalid or expired code")
-        o.attempts += 1
+        if not o or o.expires < now: raise HTTPException(401, "Invalid or expired code")
         ok = hmac.compare_digest(o.code_hash or "", _h(code))
-        if ok: o.expires = 0                                   # single use
+        if ok:
+            o.expires = 0                                   # single use
         s.commit()
         if not ok: raise HTTPException(401, "Invalid or expired code")
         u = s.scalars(select(db.User).where(db.User.phone == phone, db.User.active == True)).first()  # noqa: E712
