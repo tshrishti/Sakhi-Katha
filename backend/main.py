@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from fastapi import BackgroundTasks, Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-import auth, bootstrap, bot, convo, db, events, i18n, media as mediafetch, notify, svc, voice
+import auth, bootstrap, bot, convo, db, events, i18n, language_service, media as mediafetch, notify, svc, voice
 
 log = logging.getLogger("sakhi")
 DEV = auth.DEV
@@ -508,6 +508,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
     frm, text, sid, media, failed = form.get("From", ""), form.get("Body", ""), form.get("MessageSid"), None, None
     voice_input, voice_limit_checked, voice_limit_allowed, voice_error_reply = False, False, None, None
     voice_asr_unclear = False
+    detected_language = None
     preferred_language = bot.language_for_sender(frm)
     if int(form.get("NumMedia", 0) or 0):
         url, ctype = form.get("MediaUrl0"), form.get("MediaContentType0", "")
@@ -542,7 +543,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                                 text = voice.spoken_language_code(result.text) or result.text
                         else:
                             result = await voice.transcribe_with_confidence(
-                                url, ctype, preferred_language or "en"
+                                url, ctype, "auto"
                             )
                         if not result or not result.text or (
                                 result.confidence is not None and result.confidence <
@@ -551,6 +552,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                             voice_asr_unclear = True
                         else:
                             text = result.text
+                            detected_language = result.language
                 finally:
                     await voice.delete_twilio_media(url)
             else:
@@ -571,6 +573,20 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
             reply = voice_error_reply
     else:
         reply = await asyncio.to_thread(bot.handle, frm, text, sid, media)
+    if voice_input and reply and detected_language:
+        target_language = detected_language if detected_language in i18n.LANGUAGE_CODES else (
+            preferred_language or "en"
+        )
+        source_language = preferred_language or "en"
+        if target_language != source_language:
+            translated = await language_service.service.translate(
+                str(reply), source_language, target_language
+            )
+            if translated:
+                reply = bot.BotMessage(translated, voice_text=translated)
+    language = detected_language or bot.language_for_sender(frm) or preferred_language or "en"
+    if language not in i18n.LANGUAGE_CODES:
+        language = preferred_language or "en"
     audio_url = None
     spoken_text = getattr(reply, "voice_text", None) if reply else None
     should_speak = reply and (
@@ -579,7 +595,6 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
             (voice_input or spoken_text or bot._pay_slip_request(text))
         )
     )
-    language = bot.language_for_sender(frm) or preferred_language or "en"
     audio_text = None
     if should_speak:
         if not voice_limit_checked:

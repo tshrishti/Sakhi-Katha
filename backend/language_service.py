@@ -1,4 +1,5 @@
 """Provider-backed ASR, translation, and TTS with live ULCA capability checks."""
+import asyncio
 import base64
 import logging
 import os
@@ -19,6 +20,7 @@ DEFAULT_CONFIG_URL = "https://meity-auth.ulcacontrib.org/ulca/apis/v0/model/getM
 class ASRResult:
     text: str
     confidence: float | None = None
+    language: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,7 +172,7 @@ class BhashiniProvider:
 
 
 class GroqFallbackProvider:
-    """ASR-only fallback. Translation and speech use Bhashini or degrade to text."""
+    """ASR fallback with automatic speech-language detection."""
 
     async def asr(self, audio: bytes, language: str, audio_format: str) -> ASRResult | None:
         key = os.getenv("GROQ_API_KEY", "").strip()
@@ -178,10 +180,11 @@ class GroqFallbackProvider:
             return None
         data = {
             "model": os.getenv("GROQ_STT_MODEL", "whisper-large-v3"),
-            "response_format": "json",
+            "response_format": "verbose_json",
             "temperature": "0",
-            "language": _bhashini_code(language),
         }
+        if language and language != "auto":
+            data["language"] = _bhashini_code(language)
         timeout = float(os.getenv("LANGUAGE_EXTERNAL_TIMEOUT_SECONDS", "20"))
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(timeout, 5))) as client:
             response = await client.post(
@@ -198,7 +201,10 @@ class GroqFallbackProvider:
             confidence = float(confidence) if confidence is not None else None
         except (TypeError, ValueError):
             confidence = None
-        return ASRResult(str(payload.get("text") or "").strip(), confidence)
+        detected = str(payload.get("language") or "").strip().lower()
+        if detected not in i18n.LANGUAGE_CODES:
+            detected = i18n.LANGUAGE_ALIASES.get(detected, detected if detected in i18n.LANGUAGE_CODES else None)
+        return ASRResult(str(payload.get("text") or "").strip(), confidence, detected)
 
     async def translate(self, text: str, source_language: str, target_language: str) -> str | None:
         return None
@@ -232,6 +238,21 @@ class LanguageService:
         )
 
     async def asr(self, audio: bytes, language: str, audio_format: str = "wav") -> ASRResult | None:
+        if language == "auto":
+            try:
+                result = await self.fallback.asr(audio, "auto", audio_format)
+                if result and result.text:
+                    return result
+            except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:
+                log.warning("fallback ASR unavailable (%s)", type(error).__name__)
+            for supported in i18n.LANGUAGE_CODES:
+                try:
+                    result = await self.primary.asr(audio, supported, audio_format)
+                    if result and result.text:
+                        return ASRResult(result.text, result.confidence, supported)
+                except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:
+                    log.warning("primary ASR unavailable for %s (%s)", supported, type(error).__name__)
+            return None
         try:
             result = await self.primary.asr(audio, language, audio_format)
             if result and result.text:
@@ -257,10 +278,26 @@ class LanguageService:
             result = await self.primary.tts(text, language)
             if not result or not result.audio:
                 log.warning("TTS unavailable for language=%s", language)
-            return result
+                result = None
+            if result:
+                return result
         except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:
             log.warning("TTS unavailable for language=%s (%s)", language, type(error).__name__)
-            return None
+        try:
+            from gtts import gTTS
+            from io import BytesIO
+
+            code = "hi" if language == "hing" else language
+            buffer = BytesIO()
+            await asyncio.to_thread(
+                lambda: gTTS(text=text, lang=code, lang_check=False).write_to_fp(buffer)
+            )
+            audio = buffer.getvalue()
+            if audio:
+                return TTSResult(audio, "audio/mpeg")
+        except (ImportError, ValueError, RuntimeError) as error:
+            log.warning("TTS fallback unavailable for language=%s (%s)", language, type(error).__name__)
+        return None
 
 
 service = LanguageService()

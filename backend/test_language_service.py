@@ -187,6 +187,40 @@ def test_asr_provider_fallback_is_used_on_primary_failure():
     assert result == language_service.ASRResult("hello", 0.8)
 
 
+def test_groq_auto_asr_detects_language_without_forcing_a_language(monkeypatch):
+    requests = []
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"text": "नमस्ते", "language": "hi"}
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, **kwargs):
+            requests.append((url, kwargs))
+            return Response()
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setattr(language_service.httpx, "AsyncClient", Client)
+
+    result = run(language_service.GroqFallbackProvider().asr(b"wav", "auto", "wav"))
+
+    assert result == language_service.ASRResult("नमस्ते", None, "hi")
+    assert "language" not in requests[0][1]["data"]
+    assert requests[0][1]["data"]["response_format"] == "verbose_json"
+
+
 def test_tts_amounts_and_abbreviations_are_spoken_in_the_selected_language():
     assert voice.normalize_tts_text("Total: ₹450 for 2 pcs.", "en") == (
         "Total: four hundred fifty rupees for 2 pieces."
