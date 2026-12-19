@@ -90,7 +90,8 @@ async def _download_twilio_media(url, content_type):
 
 
 def _convert_to_wav(audio, content_type):
-    suffix = ".ogg" if "ogg" in (content_type or "").lower() else ".audio"
+    mime = (content_type or "").lower()
+    suffix = ".ogg" if "ogg" in mime else ".mp3" if "mpeg" in mime or "mp3" in mime else ".m4a" if "mp4" in mime or "m4a" in mime else ".audio"
     with tempfile.TemporaryDirectory(prefix="sakhi-voice-") as directory:
         source = Path(directory) / ("source" + suffix)
         target = Path(directory) / "asr.wav"

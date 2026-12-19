@@ -216,7 +216,10 @@ def test_groq_auto_asr_detects_language_without_forcing_a_language(monkeypatch):
 
     result = run(language_service.GroqFallbackProvider().asr(b"wav", "auto", "wav"))
 
-    assert result == language_service.ASRResult("नमस्ते", None, "hi")
+    assert result.text == "नमस्ते"
+    assert result.confidence is None
+    assert result.language == "hi"
+    assert result.language_raw == "hi"
     assert "language" not in requests[0][1]["data"]
     assert requests[0][1]["data"]["response_format"] == "verbose_json"
 

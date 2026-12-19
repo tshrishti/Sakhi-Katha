@@ -3,7 +3,7 @@ Like MaaSakhi: short messages, the number identifies the user, language is chose
 Unknown numbers get nothing unless OPEN_REGISTRATION=1 (then they register themselves like in MaaSakhi); otherwise the leader adds members."""
 import logging, time
 from sqlalchemy import select
-import auth, bootstrap, convo, db, i18n, llm, svc, voice
+import auth, bootstrap, convo, db, i18n, llm, svc, voice, voice_router
 import pay_explainer
 
 SEEN, PREF, ONB = set(), {}, {}
@@ -204,6 +204,9 @@ def _mine(u, oid): return next((x for x in svc.my_orders(u) if x["id"] == oid), 
 
 def _pending_orders_request(text):
     normalized = " ".join((text or "").casefold().split())
+    routed_intent, _ = voice_router.deterministic_intent(text)
+    if routed_intent == "pending_orders":
+        return True
     return (
         "pending" in normalized
         and ("order" in normalized or "orders" in normalized)
@@ -237,28 +240,22 @@ def _pending_orders_reply(u):
 
     language = u.get("lang") or "en"
     if language == "hi":
-        return BotMessage(
-            f"आपके {count} ऑर्डर पेंडिंग हैं।" if count else "अभी कोई पेंडिंग ऑर्डर नहीं है।"
-        )
+        text = f"आपके {count} ऑर्डर पेंडिंग हैं।" if count else "अभी कोई पेंडिंग ऑर्डर नहीं है।"
+        return BotMessage(text, voice_text=text)
     if language == "hing":
-        return BotMessage(
-            f"Aapke {count} orders pending hain." if count else "Abhi koi pending order nahi hai."
-        )
+        text = f"Aapke {count} orders pending hain." if count else "Abhi koi pending order nahi hai."
+        return BotMessage(text, voice_text=text)
     if language == "mr":
-        return BotMessage(
-            f"आपले {count} ऑर्डर प्रलंबित आहेत." if count else "सध्या कोणतेही प्रलंबित ऑर्डर नाही."
-        )
+        text = f"आपले {count} ऑर्डर प्रलंबित आहेत." if count else "सध्या कोणतेही प्रलंबित ऑर्डर नाही."
+        return BotMessage(text, voice_text=text)
     if language == "bn":
-        return BotMessage(
-            f"আপনার {count}টি অর্ডার বাকি আছে।" if count else "এখন কোনো পেন্ডিং অর্ডার নেই।"
-        )
+        text = f"আপনার {count}টি অর্ডার বাকি আছে।" if count else "এখন কোনো পেন্ডিং অর্ডার নেই।"
+        return BotMessage(text, voice_text=text)
     if language == "ta":
-        return BotMessage(
-            f"உங்களிடம் {count} ஆர்டர்கள் நிலுவையில் உள்ளன." if count else "நிலுவையில் எந்த ஆர்டரும் இல்லை."
-        )
-    return BotMessage(
-        f"You have {count} pending orders." if count else "You have no pending orders."
-    )
+        text = f"உங்களிடம் {count} ஆர்டர்கள் நிலுவையில் உள்ளன." if count else "நிலுவையில் எந்த ஆர்டரும் இல்லை."
+        return BotMessage(text, voice_text=text)
+    text = f"You have {count} pending orders." if count else "You have no pending orders."
+    return BotMessage(text, voice_text=text)
 
 
 def _question_request(text):
@@ -918,6 +915,21 @@ def handle(sender, text, msg_id=None, media=None):
         digit = voice.spoken_digit(t, u["lang"])
         if digit is not None:
             t, w = digit, [digit]
+    st = convo._load(phone)
+    idle = (not st) or st.get("step") in (None, "menu")
+    can_route_voice = (
+        media.get("kind") == "voice"
+        and (u["voice_first"] or media.get("voice_confirmed"))
+    )
+    if (can_route_voice or (voice_first and media.get("kind") != "voice")) and idle and t:
+        first_word = w[0] if w else ""
+        is_language_command = first_word in ("lang", "language", "bhasha") or language_word in i18n.LANGS
+        if not is_language_command and not voice.spoken_digit(t, u["lang"]):
+            routed = voice_router.route(
+                u, t, media.get("detected_language") or u["lang"]
+            )
+            if routed:
+                return BotMessage(routed.text, voice_text=routed.voice_text)
     if _question_request(t):
         answer = llm.answer_question(
             t,

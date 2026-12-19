@@ -210,6 +210,22 @@ Sign-in requires an active registered database user. No hard-coded demo login by
 
 In development, SQLite is the default. Production requires PostgreSQL via `DATABASE_URL`; startup fails rather than silently using Render's temporary filesystem. The Render Blueprint in `render.yaml` provisions PostgreSQL. Production also needs `SECRET_KEY`, `PUBLIC_URL`, and verified Twilio webhook settings. See `.env.example` and `SECURITY.md`.
 
+## Voice setup
+
+Set these environment variables in `.env` or the Render dashboard:
+
+```text
+GROQ_API_KEY=
+GROQ_STT_MODEL=whisper-large-v3
+GROQ_MODEL=llama-3.3-70b-versatile
+ASR_PROVIDER=groq
+VOICE_ROUTER_LLM=1
+```
+
+Whisper transcribes voice notes, while rule-based routing answers common seller, buyer and leader questions from live database data. If `GROQ_API_KEY` is missing, rule-based answers still work and unknown questions receive a voice help message.
+
+To test locally, start the app and send a Twilio WhatsApp voice note (an `.ogg`/Opus, `.mp3`, or `.m4a` file is supported). A successful Groq setup uses `whisper-large-v3`; check application logs for language/intent and provider status only. Missing or rejected keys are reported as `GROQ_API_KEY missing` or a status code such as `401`/`429`, never as the transcript or secret.
+
 ## Deploy on Render
 
 The repository includes `render.yaml` for a Render web service and PostgreSQL database.

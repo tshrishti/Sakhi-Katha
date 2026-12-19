@@ -10,6 +10,8 @@ import auth, bootstrap, bot, convo, db, events, i18n, language_service, media as
 log = logging.getLogger("sakhi")
 DEV = auth.DEV
 bootstrap.ensure()                                       # tables + the SHG group + the owner phone from .env
+if not os.getenv("GROQ_API_KEY", "").strip():
+    log.warning("GROQ_API_KEY missing: voice and LLM answers disabled")
 if not DEV and not os.getenv("PUBLIC_URL"):
     log.warning("PUBLIC_URL is not set: Twilio webhook signature checks will fail and login cookies will not be Secure.")
 
@@ -525,7 +527,7 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
             pdf = await mediafetch.fetch_pdf_text(url)
             media = {"kind": "pdf", "text": pdf, "url": url, "ctype": ctype}
             if not pdf and not text: failed = "I received your PDF but could not read any text in it (it may be a scan). Please send a clear photo of the order, a voice note, or type the details."
-        elif ctype.startswith("audio/") or ctype in ("application/ogg", "video/ogg"):
+        elif ctype.startswith("audio/") or ctype in ("application/ogg", "video/ogg", "audio/mpeg", "audio/mp4", "video/mp4"):
             voice_input = True
             media = {"kind": "voice", "ctype": ctype}
             if not text:
@@ -550,7 +552,8 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                             voice_asr_unclear = True
                         else:
                             text = result.text
-                            detected_language = result.language
+                            detected_language = result.language_raw or result.language
+                            media["detected_language"] = detected_language
                 finally:
                     await voice.delete_twilio_media(url)
             else:
@@ -576,7 +579,9 @@ async def whatsapp(request: Request, background_tasks: BackgroundTasks):
                 user = session.scalars(select(db.User).where(
                     db.User.phone == phone, db.User.active == True
                 )).first()
-                if user:
+                confidence_ok = getattr(result, "confidence", None)
+                if user and detected_language in i18n.LANGUAGE_CODES and (
+                        confidence_ok is None or confidence_ok >= float(os.getenv("ASR_MIN_CONFIDENCE", "0.35"))):
                     user.lang = detected_language
                     user.preferred_language = detected_language
                     session.commit()

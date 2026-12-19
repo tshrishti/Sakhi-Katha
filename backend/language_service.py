@@ -21,6 +21,7 @@ class ASRResult:
     text: str
     confidence: float | None = None
     language: str | None = None
+    language_raw: str | None = None
 
 
 @dataclass(frozen=True)
@@ -172,7 +173,7 @@ class BhashiniProvider:
 
 
 class GroqFallbackProvider:
-    """ASR fallback with automatic speech-language detection."""
+    """Groq Whisper ASR with automatic language detection."""
 
     async def asr(self, audio: bytes, language: str, audio_format: str) -> ASRResult | None:
         key = os.getenv("GROQ_API_KEY", "").strip()
@@ -183,22 +184,45 @@ class GroqFallbackProvider:
             "response_format": "verbose_json",
             "temperature": "0",
             "prompt": (
-                "User may speak English, Hindi, Hinglish, Marathi, Bengali, or Tamil. "
-                "Common questions include earnings, pending orders, work tasks, and payment status."
+                "Sakhi Khata women's SHG: pending orders, pending tasks, work left, earnings, "
+                "payment status, payout, order status, dashboard, group leader. "
+                "Words in Hindi, Marathi, Bengali, Tamil and Hinglish: pending काम, ऑर्डर, "
+                "कितने काम बाकी, मेरी कमाई, पैसे कब मिलेंगे; बाकी काम, माझी कमाई, "
+                "পেন্ডিং কাজ, আমার আয়, என் வேலைகள், வருமானம்."
             ),
         }
-        if language and language != "auto":
-            data["language"] = _bhashini_code(language)
+        if language and language not in ("auto", "hing"):
+            code = i18n.language_provider_code(language)
+            if code and code in i18n.LANGUAGE_CODES:
+                data["language"] = code
+        elif language == "hing":
+            data["language"] = "hi"
+            data["prompt"] = "Hinglish or Roman Hindi speech. " + data["prompt"]
         timeout = float(os.getenv("LANGUAGE_EXTERNAL_TIMEOUT_SECONDS", "20"))
+        last_status = None
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=min(timeout, 5))) as client:
-            response = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {key}"},
-                data=data,
-                files={"file": (f"voice.{audio_format}", audio, f"audio/{audio_format}")},
-            )
-        if response.status_code >= 400:
-            raise ProviderError(f"Fallback ASR failed ({response.status_code})")
+            for attempt in range(2):
+                try:
+                    response = await client.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers={"Authorization": f"Bearer {key}"},
+                        data=data,
+                        files={"file": (f"voice.{audio_format}", audio, f"audio/{audio_format}")},
+                    )
+                    last_status = response.status_code
+                    if response.status_code >= 400:
+                        if response.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                            await asyncio.sleep(0.25)
+                            continue
+                        log.warning("Groq ASR failed (status=%s)", response.status_code)
+                        raise ProviderError(f"Groq ASR failed ({response.status_code})")
+                    break
+                except httpx.HTTPError as error:
+                    if attempt == 0:
+                        await asyncio.sleep(0.25)
+                        continue
+                    log.warning("Groq ASR failed (%s)", type(error).__name__)
+                    raise
         payload = response.json()
         text = str(payload.get("text") or "").strip()
         if not text:
@@ -208,15 +232,33 @@ class GroqFallbackProvider:
                 for segment in segments
                 if isinstance(segment, dict)
             ).strip()
-        confidence = payload.get("confidence")
-        try:
-            confidence = float(confidence) if confidence is not None else None
-        except (TypeError, ValueError):
-            confidence = None
-        detected = str(payload.get("language") or "").strip().lower()
-        if detected not in i18n.LANGUAGE_CODES:
-            detected = i18n.LANGUAGE_ALIASES.get(detected, detected if detected in i18n.LANGUAGE_CODES else None)
-        return ASRResult(text, confidence, detected)
+        segments = payload.get("segments") or []
+        probabilities = []
+        no_speech = False
+        import math
+        for segment in segments:
+            if not isinstance(segment, dict):
+                continue
+            try:
+                probabilities.append(math.exp(float(segment.get("avg_logprob") or 0)))
+            except (TypeError, ValueError):
+                pass
+            if float(segment.get("no_speech_prob") or 0) > 0.6:
+                no_speech = True
+        confidence = sum(probabilities) / len(probabilities) if probabilities else None
+        if no_speech:
+            text = ""
+        raw = str(payload.get("language") or "").strip().lower()
+        names = {
+            "hindi": "hi", "marathi": "mr", "tamil": "ta", "bengali": "bn",
+            "english": "en", "gujarati": "gu", "telugu": "te", "kannada": "kn",
+            "punjabi": "pa", "urdu": "ur",
+        }
+        raw_code = names.get(raw, raw)
+        detected = i18n.LANGUAGE_ALIASES.get(raw, raw_code if raw_code in i18n.LANGUAGE_CODES else None)
+        if language == "hing" and raw_code == "hi" and text and text.isascii():
+            detected = "hing"
+        return ASRResult(text, confidence, detected, raw_code)
 
     async def translate(self, text: str, source_language: str, target_language: str) -> str | None:
         return None
@@ -250,6 +292,20 @@ class LanguageService:
         )
 
     async def asr(self, audio: bytes, language: str, audio_format: str = "wav") -> ASRResult | None:
+        provider_name = os.getenv("ASR_PROVIDER", "groq").strip().lower()
+        if provider_name == "groq":
+            try:
+                result = await self.fallback.asr(audio, language, audio_format)
+                if result and result.text:
+                    return result
+            except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:
+                log.warning("Groq ASR unavailable (%s)", type(error).__name__)
+            try:
+                result = await self.primary.asr(audio, language if language != "auto" else "en", audio_format)
+                return result if result and result.text else None
+            except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:
+                log.warning("Bhashini ASR unavailable (%s)", type(error).__name__)
+            return None
         if language == "auto":
             try:
                 result = await self.fallback.asr(audio, "auto", audio_format)

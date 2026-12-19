@@ -102,8 +102,11 @@ def extract_details(parts, today=None):
 
 def answer_question(question, language, role, context):
     """Answer a natural-language question using only caller-authorized live context."""
-    key = os.getenv("GROQ_API_KEY")
+    key = os.getenv("GROQ_API_KEY", "").strip()
     if not key or not str(question or "").strip():
+        if not key:
+            logging = __import__("logging")
+            logging.getLogger("sakhi.llm").warning("GROQ_API_KEY missing: voice and LLM answers disabled")
         return None
     system = (
         "You are a factual assistant for a logged-in WhatsApp user. "
@@ -111,31 +114,44 @@ def answer_question(question, language, role, context):
         "payments, or dates. If the context does not contain the answer, say that the information "
         "is not available and suggest using the dashboard or asking the authorized person. "
         "Never instruct the user to perform an action outside the app. "
-        f"Reply in this language code: {language}. Keep the answer short and practical."
+        "Questions about other users, other groups, or system internals: say you cannot share that. "
+        f"Reply in the same language as the question. If unsure, reply in {language}. "
+        "Keep the answer short and practical."
     )
-    try:
-        response = httpx.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            timeout=20,
-            headers={"Authorization": f"Bearer {key}"},
-            json={
-                "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
-                "temperature": 0,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": json.dumps({
-                        "role": role,
-                        "question": str(question)[:500],
-                        "context": context,
-                    }, ensure_ascii=False)},
-                ],
-            },
-        )
-        response.raise_for_status()
-        answer = response.json()["choices"][0]["message"]["content"]
-        return str(answer).strip()[:1000] or None
-    except Exception:
-        return None
+    log = __import__("logging").getLogger("sakhi.llm")
+    for attempt in range(2):
+        try:
+            response = httpx.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                timeout=20,
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+                    "temperature": 0,
+                    "messages": [
+                        {"role": "system", "content": system},
+                        {"role": "user", "content": json.dumps({
+                            "role": role,
+                            "question": str(question)[:500],
+                            "context": context,
+                        }, ensure_ascii=False)},
+                    ],
+                },
+            )
+            status = response.status_code
+            if status in (429, 500, 502, 503, 504) and attempt == 0:
+                continue
+            response.raise_for_status()
+            answer = response.json()["choices"][0]["message"]["content"]
+            return str(answer).strip()[:1000] or None
+        except httpx.HTTPStatusError:
+            log.warning("Groq answer failed (status=%s)", locals().get("status", "unknown"))
+            return None
+        except Exception as error:
+            log.warning("Groq answer failed (%s)", type(error).__name__)
+            if attempt == 0:
+                continue
+            return None
 
 def read_image(data_url):
     """Handwritten or printed order photo -> plain text with a Groq vision model. None if it could not be read (we then say so)."""

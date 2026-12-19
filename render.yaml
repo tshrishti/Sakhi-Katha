@@ -52,6 +52,10 @@ services:
         value: llama-3.3-70b-versatile
       - key: GROQ_STT_MODEL
         value: whisper-large-v3
+      - key: ASR_PROVIDER
+        value: groq
+      - key: VOICE_ROUTER_LLM
+        value: "1"
       - key: GROQ_VISION_MODEL
         value: meta-llama/llama-4-scout-17b-16e-instruct
 

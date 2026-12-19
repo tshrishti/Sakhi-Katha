@@ -970,7 +970,10 @@ def _step_earn_reason(u, phone, st, t, w, media):
 # ---------- menu ----------
 def _step_menu(u, phone, st, t, w, media):
     k = _choose([x for x, _ in MENUS[u["role"]]], t)
-    if not k: return i18n.t("invalid_choice", u["lang"]) + "\n" + _menu_text(u["role"], u["lang"], u)
+    if not k:
+        if media.get("kind") == "voice":
+            return i18n.t("voice_help", u["lang"]) + "\n" + _menu_text(u["role"], u["lang"], u)
+        return i18n.t("invalid_choice", u["lang"]) + "\n" + _menu_text(u["role"], u["lang"], u)
     return _run(u, phone, k)
 
 def _step_leader_more(u, phone, st, t, w, media):
