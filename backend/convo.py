@@ -15,6 +15,12 @@ TTL = max(1, int(os.getenv("CHAT_TTL_MIN", "30"))) * 60
 class VoiceReplay:
     text: str
 
+class VoiceReply(str):
+    def __new__(cls, text, voice_text=None):
+        result = super().__new__(cls, text)
+        result.voice_text = voice_text or text
+        return result
+
 GREET = {"hi", "hii", "hiii", "hello", "hey", "hlo", "namaste", "namaskar", "menu", "start", "नमस्ते", "हेलो", "हाय", "मेनू", "ನಮಸ್ಕಾರ", "ನಮಸ್ತೆ"}
 STOP = {"cancel", "exit", "stop", "reset"}
 YES, EDIT, NO = {"1", "confirm", "confirm order", "yes", "y", "ok", "okay", "haan", "ha", "theek hai", "sahi", "हाँ", "हां", "ठीक है", "सही", "होय", "হ্যাঁ", "ஆம்", "ஆமாம்", "ಹೌದು", "ಸರಿ"}, {"2", "edit", "edit details", "change", "badlo", "ಬದಲಿಸಿ", "बदलें", "बदला", "পরিবর্তন", "மாற்று"}, {"3", "cancel", "cancel order", "no", "n", "nahi", "nahin", "nako", "नहीं", "नही", "नको", "না", "নয়", "இல்லை", "வேண்டாம்", "ಇಲ್ಲ"}
@@ -429,29 +435,74 @@ def _ingest(t, media):
     return t, {"source": "text", "text": t}, None
 
 # ---------- new order ----------
-def _product_prompt():
-    return "Which product do you need?\n" + "\n".join(
+def _product_prompt(u=None):
+    lang = u["lang"] if u else "en"
+    heading = i18n.t("order_product_prompt", lang)
+    return heading + "\n" + "\n".join(
         f"{i}. {tpl['label']}" for i, tpl in enumerate(defaults.TEMPLATES.values(), 1)
     ) + "\nReply 0 to go back or 9 for the menu."
 
-def _ask_missing(phone, d, missing):
+def _missing_prompt(u, key):
+    mapping = {
+        "qty": "order_qty_prompt",
+        "offered_price": "order_price_prompt",
+        "deadline_days": "order_delivery_prompt",
+    }
+    return i18n.t(mapping[key], u["lang"]) if key in mapping else ""
+
+
+def _ask_missing(u, phone, d, missing):
     key, question, _ = missing[0]
     d["missing"], d["awaiting"] = [key], key
-    body = _product_prompt() if key == "product" else question + "\nReply 0 to go back or 9 for the menu."
-    return _go(phone, "missing", d, "I still need one detail:\n" + body)
+    body = _product_prompt(u) if key == "product" else _missing_prompt(u, key)
+    return _go(phone, "missing", d, i18n.t("order_missing_start", u["lang"]) + "\n" + body)
 
-def _summary(d):
-    o = d["order"]; rows = [("Buyer", d.get("buyer_name")), ("Product", o.get("product")), ("Quantity", f"{o['qty']} pieces" if o.get("qty") else None), ("Size", o.get("size")),
-        ("Colour", o.get("colour")), ("Specifications", o.get("specs")), ("Packaging", o.get("packaging")),
-        ("Delivery date", (_date(o.get("delivery_date")) or "") + (f" (in {o['deadline_days']} days)" if o.get("deadline_days") else "") or None),
-        ("Delivery location", o.get("location")), ("Offered price", f"₹{o['offered_price']} per piece" if o.get("offered_price") else None)]
-    txt = "Here is the order I understood:\n\n" + "\n".join(f"{k}: {v}" for k, v in rows if v)
+def _summary(u, d):
+    o = d["order"]
+    lang = u["lang"]
+    labels = {
+        "en": ("Buyer", "Product", "Quantity", "Size", "Colour", "Specifications", "Packaging", "Delivery date", "Delivery location", "Offered price"),
+        "hi": ("खरीदार", "सामान", "मात्रा", "साइज़", "रंग", "विवरण", "पैकिंग", "डिलीवरी तिथि", "डिलीवरी स्थान", "प्रति पीस कीमत"),
+        "mr": ("खरेदीदार", "उत्पादन", "मात्रा", "आकार", "रंग", "तपशील", "पॅकेजिंग", "डिलिव्हरी तारीख", "डिलिव्हरी ठिकाण", "प्रति नग किंमत"),
+        "bn": ("ক্রেতা", "পণ্য", "সংখ্যা", "আকার", "রং", "বিবরণ", "প্যাকেজিং", "ডেলিভারির তারিখ", "ডেলিভারির স্থান", "প্রতি পিস দাম"),
+        "ta": ("வாங்குபவர்", "பொருள்", "எண்ணிக்கை", "அளவு", "நிறம்", "விவரங்கள்", "பொதி", "டெலிவரி தேதி", "டெலிவரி இடம்", "ஒரு பொருளுக்கு விலை"),
+    }
+    name = labels.get(lang, labels["en"])
+    rows = [(name[0], d.get("buyer_name")), (name[1], o.get("product")),
+            (name[2], f"{o['qty']} pieces" if o.get("qty") else None),
+            (name[3], o.get("size")), (name[4], o.get("colour")), (name[5], o.get("specs")),
+            (name[6], o.get("packaging")),
+            (name[7], (_date(o.get("delivery_date")) or "") + (f" (in {o['deadline_days']} days)" if o.get("deadline_days") else "") or None),
+            (name[8], o.get("location")),
+            (name[9], f"₹{o['offered_price']} per piece" if o.get("offered_price") else None)]
+    txt = i18n.t("order_summary_heading", lang) + "\n\n" + "\n".join(f"{k}: {v}" for k, v in rows if v)
     ev = d.get("evidence") or {}
     if ev.get("source") in ("voice", "photo", "pdf"):
         said = ev.get("transcript") or ev.get("extracted_text") or ""
-        txt += f"\n\n({ {'voice': 'What I heard', 'photo': 'What I read in the photo', 'pdf': 'What I read in the PDF'}[ev['source']] }: “{said[:260]}{'…' if len(said) > 260 else ''}”)"
-    if d.get("unclear"): txt += "\n\nNot clear, please check: " + "; ".join(d["unclear"][:4])
-    return txt + "\n\nPlease confirm these details.\n\nReply with:\n1. Confirm order\n2. Edit details\n3. Cancel order"
+        heard_labels = {
+            "en": ("What I heard", "What I read in the photo", "What I read in the PDF"),
+            "hi": ("मैंने सुना", "मैंने फोटो में पढ़ा", "मैंने PDF में पढ़ा"),
+            "mr": ("मी ऐकले", "मी फोटोमध्ये वाचले", "मी PDF मध्ये वाचले"),
+            "bn": ("আমি শুনেছি", "আমি ছবিতে পড়েছি", "আমি PDF-এ পড়েছি"),
+            "ta": ("நான் கேட்டது", "நான் படத்தில் படித்தது", "நான் PDF-ல் படித்தது"),
+        }
+        labels_for_lang = heard_labels.get(lang, heard_labels["en"])
+        heard = labels_for_lang[{"voice": 0, "photo": 1, "pdf": 2}[ev["source"]]]
+        txt += f"\n\n({heard}: “{said[:260]}{'…' if len(said) > 260 else ''}”)"
+    if d.get("unclear"):
+        txt += "\n\n" + "; ".join(d["unclear"][:4])
+    txt += "\n\n" + i18n.t("order_confirm_prompt", lang)
+    delivery = _date(o.get("delivery_date")) or (
+        f"{o['deadline_days']} days" if o.get("deadline_days") else ""
+    )
+    voice_text = i18n.t(
+        "order_summary_voice", lang,
+        product=o.get("product") or "",
+        qty=o.get("qty") or "",
+        price=o.get("offered_price") or "",
+        delivery=delivery,
+    )
+    return VoiceReply(txt, voice_text=voice_text)
 
 def _process(u, phone, d, attempted=None):
     """Understand everything said so far; ask only for what is still missing; otherwise show the summary for confirmation."""
@@ -470,8 +521,8 @@ def _process(u, phone, d, attempted=None):
             return "I could not read this after two tries. Please ask your group leader to call you. Reply 1 to start again or 9 for the menu."
     elif attempted:
         failures = dict(d.get("failures", {})); failures.pop(attempted, None); d["failures"] = failures
-    if missing: return _ask_missing(phone, d, missing)
-    return _go(phone, "confirm", d, _summary(d))
+    if missing: return _ask_missing(u, phone, d, missing)
+    return _go(phone, "confirm", d, _summary(u, d))
 
 def _group_prompt(phone, d, groups, mode="order"):
     d["group_options"] = [g["id"] for g in groups]
@@ -501,7 +552,8 @@ def _start_for_group(u, phone, d):
     if d["parts"]: return _process(u, phone, d)
     if u["role"] == "leader":
         return _go(phone, "buyer_name", d, "First, what is the buyer's or business's name?")
-    return _go(phone, "details", d, "Tell me what you need. Include the product, quantity, price per piece and delivery date or days. You can send text, a voice note, photo or PDF. Reply 0 to go back or 9 for the menu.")
+    details = i18n.t("order_details_prompt", u["lang"])
+    return _go(phone, "details", d, details + "\nReply 0 to go back or 9 for the menu.")
 
 def _start_order(u, phone, t, media):
     if u["role"] == "buyer" and buyer_bot.detect_intent(t) == "reorder":
@@ -1043,7 +1095,7 @@ def _back(u, phone, st):
     if step == "confirm":
         return _go(phone, "edit", data, "What would you like to change? Reply 0 to return to the summary or 9 for the menu.")
     if step == "edit":
-        return _go(phone, "confirm", data, _summary(data))
+        return _go(phone, "confirm", data, _summary(u, data))
     if step == "group_pick":
         if data.get("group_mode") == "change":
             _clear(phone); _save(phone, "menu", {}); return _welcome(u)

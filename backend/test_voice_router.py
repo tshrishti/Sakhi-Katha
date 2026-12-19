@@ -1,5 +1,6 @@
 import os
 
+import convo
 import voice_router
 
 
@@ -13,6 +14,7 @@ def test_query_phrase_matcher_covers_supported_languages():
         "என் வேலைகள்": "pending_work",
         "how many pending orders": "pending_orders",
         "मेरी कमाई कितनी": "earnings",
+        "maine kitne paise kamaye": "earnings",
         "माझी कमाई किती": "earnings",
         "আমার আয়": "earnings",
         "என் வருமானம்": "earnings",
@@ -37,3 +39,26 @@ def test_rule_based_pending_tasks_need_no_groq(monkeypatch):
     assert result is not None
     assert "1" in result.text
     assert result.intent == "pending_work"
+
+
+def test_hindi_order_summary_has_short_voice_options():
+    u = {"lang": "hi", "role": "buyer"}
+    d = {
+        "buyer_name": "Test Buyer",
+        "order": {
+            "product": "Cloth bag",
+            "qty": 60,
+            "offered_price": 70,
+            "deadline_days": 20,
+        },
+        "unclear": [],
+        "evidence": {"source": "voice", "transcript": "60 bags"},
+    }
+
+    result = convo._summary(u, d)
+
+    assert "यह ऑर्डर मैंने समझा" in str(result)
+    assert "पुष्टि" in result.voice_text
+    assert "बदलें" in result.voice_text
+    assert "नहीं" in result.voice_text
+    assert len(result.voice_text) <= 250

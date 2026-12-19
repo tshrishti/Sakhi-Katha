@@ -295,7 +295,12 @@ class LanguageService:
         provider_name = os.getenv("ASR_PROVIDER", "groq").strip().lower()
         if provider_name == "groq":
             try:
-                result = await self.fallback.asr(audio, language, audio_format)
+                groq_provider = (
+                    GroqFallbackProvider()
+                    if isinstance(self.fallback, NoFallbackProvider)
+                    else self.fallback
+                )
+                result = await groq_provider.asr(audio, language, audio_format)
                 if result and result.text:
                     return result
             except (ProviderError, httpx.HTTPError, ValueError, KeyError) as error:

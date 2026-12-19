@@ -1,5 +1,5 @@
 """Order extraction with Groq (OpenAI-compatible API). Falls back to the rule-based parser on any failure or invalid output."""
-import datetime, json, os, re
+import datetime, json, os, re, time
 import httpx
 import engine as E
 
@@ -140,6 +140,7 @@ def answer_question(question, language, role, context):
             )
             status = response.status_code
             if status in (429, 500, 502, 503, 504) and attempt == 0:
+                time.sleep(0.25)
                 continue
             response.raise_for_status()
             answer = response.json()["choices"][0]["message"]["content"]
